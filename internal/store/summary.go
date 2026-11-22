@@ -1,0 +1,301 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/afdal/newborn-tracker/internal/domain"
+)
+
+// AmountTotal aggregates one supplementation kind. KnownTotalML is nil when no
+// record carried a measured amount — that is different from 0 ml.
+type AmountTotal struct {
+	Records      int      `json:"records"`
+	KnownCount   int      `json:"known_amount_records"`
+	UnknownCount int      `json:"unknown_amount_records"`
+	KnownTotalML *float64 `json:"known_total_ml"`
+}
+
+// FeedingSummary is the feeding part of a daily summary.
+type FeedingSummary struct {
+	Attempts                  int                    `json:"attempts"`
+	BreastfeedingAttempts     int                    `json:"breastfeeding_attempts"`
+	EffectiveSessions         int                    `json:"effective_breastfeeding_sessions"`
+	UncertainSessions         int                    `json:"uncertain_breastfeeding_sessions"`
+	UnknownTransferSessions   int                    `json:"breastfeeding_sessions_with_unknown_transfer"`
+	BreastMinutesKnownTotal   *int                   `json:"breast_minutes_known_total"`
+	BreastMinutesUnknownCount int                    `json:"breast_minutes_unknown_records"`
+	BottleFeeds               int                    `json:"bottle_feeds"`
+	Amounts                   map[string]AmountTotal `json:"amounts"`
+	SupplementKnownTotalML    *float64               `json:"supplement_known_total_ml"`
+	SupplementUnknownRecords  int                    `json:"supplement_unknown_amount_records"`
+}
+
+// DiaperSummary is the diaper part of a daily summary.
+type DiaperSummary struct {
+	Total        int `json:"total"`
+	Wet          int `json:"wet"`
+	Meconium     int `json:"meconium"`
+	Transitional int `json:"transitional"`
+	Mixed        int `json:"mixed"`
+	Unknown      int `json:"unknown"`
+	StoolRecords int `json:"stool_records"`
+}
+
+// TimelineEntry is one line of the chronological day view.
+type TimelineEntry struct {
+	At         time.Time `json:"at"`
+	Kind       string    `json:"kind"`
+	EventID    string    `json:"event_id"`
+	Summary    string    `json:"summary"`
+	RecordedBy string    `json:"recorded_by"`
+	Revision   int       `json:"revision"`
+}
+
+// DataQuality makes missing data explicit instead of silently showing zeros.
+type DataQuality struct {
+	HasRecords         bool     `json:"has_records"`
+	Missing            []string `json:"missing"`
+	AdequacyAssessment string   `json:"adequacy_assessment"`
+	Note               string   `json:"note"`
+}
+
+// Summary is the daily summary payload.
+type Summary struct {
+	Date        string          `json:"date"`
+	Timezone    string          `json:"timezone"`
+	GeneratedAt time.Time       `json:"generated_at"`
+	RangeStart  time.Time       `json:"range_start"`
+	RangeEnd    time.Time       `json:"range_end"`
+	EventCount  int             `json:"event_count"`
+	FirstEvent  *time.Time      `json:"first_event_at"`
+	LastEvent   *time.Time      `json:"last_event_at"`
+	Feeding     FeedingSummary  `json:"feeding"`
+	Diaper      DiaperSummary   `json:"diaper"`
+	Timeline    []TimelineEntry `json:"timeline"`
+	DataQuality DataQuality     `json:"data_quality"`
+}
+
+const adequacyNote = "Counts describe recorded events only. Zero means nothing was recorded for that category — " +
+	"it does not prove nothing happened. This tracker does not assess whether the baby is adequately fed; " +
+	"that is a clinical judgement for your paediatric team."
+
+// DailySummary aggregates one local calendar day.
+func (s *Store) DailySummary(ctx context.Context, date string) (Summary, error) {
+	start, end, day, err := dayRange(date, s.loc, s.now())
+	if err != nil {
+		return Summary{}, &domain.ValidationError{Field: "date", Code: "invalid_value", Message: err.Error()}
+	}
+
+	events, total, err := s.QueryEvents(ctx, QueryFilter{
+		From: start, To: end, Kind: "", Limit: 200, Offset: 0, IncludeVoid: false,
+	})
+	if err != nil {
+		return Summary{}, err
+	}
+
+	sum := Summary{
+		Date:        day,
+		Timezone:    s.loc.String(),
+		GeneratedAt: s.now().In(s.loc),
+		RangeStart:  start.In(s.loc),
+		RangeEnd:    end.In(s.loc),
+		EventCount:  total,
+		Timeline:    []TimelineEntry{},
+		Feeding: FeedingSummary{
+			Amounts: map[string]AmountTotal{},
+		},
+	}
+
+	for _, ev := range events {
+		at := ev.OccurredAt.In(s.loc)
+		if sum.FirstEvent == nil || at.Before(*sum.FirstEvent) {
+			t := at
+			sum.FirstEvent = &t
+		}
+		if sum.LastEvent == nil || at.After(*sum.LastEvent) {
+			t := at
+			sum.LastEvent = &t
+		}
+		sum.Timeline = append(sum.Timeline, TimelineEntry{
+			At:         at,
+			Kind:       ev.Kind,
+			EventID:    ev.EventID,
+			Summary:    describe(ev),
+			RecordedBy: ev.RecordedBy.DisplayName,
+			Revision:   ev.Revision,
+		})
+		switch domain.Kind(ev.Kind) {
+		case domain.KindFeeding:
+			accumulateFeeding(&sum.Feeding, ev)
+		case domain.KindDiaper:
+			accumulateDiaper(&sum.Diaper, ev)
+		}
+	}
+
+	// Deterministic ordering for the map-backed amounts (JSON marshals maps
+	// sorted, but the known/unknown totals need a stable walk).
+	kinds := make([]string, 0, len(sum.Feeding.Amounts))
+	for k := range sum.Feeding.Amounts {
+		kinds = append(kinds, k)
+	}
+	sort.Strings(kinds)
+
+	sum.DataQuality = buildDataQuality(sum)
+	return sum, nil
+}
+
+func accumulateFeeding(f *FeedingSummary, ev Event) {
+	if ev.Feeding == nil {
+		return
+	}
+	f.Attempts++
+	switch domain.FeedingMode(ev.Feeding.Mode) {
+	case domain.ModeBreastfeeding, domain.ModeBreastfeedingAndBottle:
+		f.BreastfeedingAttempts++
+		switch domain.TransferStatus(ev.Feeding.TransferStatus) {
+		case domain.TransferEffective:
+			f.EffectiveSessions++
+		case domain.TransferUncertain:
+			f.UncertainSessions++
+		default:
+			f.UnknownTransferSessions++
+		}
+		if ev.Feeding.DurationMin != nil {
+			if f.BreastMinutesKnownTotal == nil {
+				f.BreastMinutesKnownTotal = new(int)
+			}
+			*f.BreastMinutesKnownTotal += *ev.Feeding.DurationMin
+		} else {
+			f.BreastMinutesUnknownCount++
+		}
+	}
+	if len(ev.Feeding.Amounts) > 0 {
+		f.BottleFeeds++
+	}
+	for _, a := range ev.Feeding.Amounts {
+		t := f.Amounts[a.Kind]
+		t.Records++
+		if a.AmountML != nil {
+			t.KnownCount++
+			if t.KnownTotalML == nil {
+				t.KnownTotalML = new(float64)
+			}
+			*t.KnownTotalML += *a.AmountML
+			if f.SupplementKnownTotalML == nil {
+				f.SupplementKnownTotalML = new(float64)
+			}
+			*f.SupplementKnownTotalML += *a.AmountML
+		} else {
+			t.UnknownCount++
+			f.SupplementUnknownRecords++
+		}
+		f.Amounts[a.Kind] = t
+	}
+}
+
+func accumulateDiaper(d *DiaperSummary, ev Event) {
+	if ev.Diaper == nil {
+		return
+	}
+	d.Total++
+	cls := domain.DiaperClass(ev.Diaper.Classification)
+	switch cls {
+	case domain.DiaperWet:
+		d.Wet++
+	case domain.DiaperMeconium:
+		d.Meconium++
+	case domain.DiaperTransitional:
+		d.Transitional++
+	case domain.DiaperMixed:
+		d.Mixed++
+	default:
+		d.Unknown++
+	}
+	if cls.IsStool() {
+		d.StoolRecords++
+	}
+}
+
+func buildDataQuality(sum Summary) DataQuality {
+	dq := DataQuality{
+		HasRecords:         sum.EventCount > 0,
+		Missing:            []string{},
+		AdequacyAssessment: "not_provided",
+		Note:               adequacyNote,
+	}
+	if sum.EventCount == 0 {
+		dq.Missing = append(dq.Missing, "no events recorded for this day")
+		return dq
+	}
+	if sum.Feeding.Attempts == 0 {
+		dq.Missing = append(dq.Missing, "no feeding records for this day")
+	}
+	if sum.Diaper.Total == 0 {
+		dq.Missing = append(dq.Missing, "no diaper records for this day")
+	}
+	if sum.Feeding.SupplementUnknownRecords > 0 {
+		dq.Missing = append(dq.Missing, fmt.Sprintf(
+			"%d supplement record(s) have no measured amount", sum.Feeding.SupplementUnknownRecords))
+	}
+	if sum.Feeding.BreastMinutesUnknownCount > 0 {
+		dq.Missing = append(dq.Missing, fmt.Sprintf(
+			"%d breastfeeding record(s) have no duration", sum.Feeding.BreastMinutesUnknownCount))
+	}
+	return dq
+}
+
+// describe renders a short, factual one-line description of an event.
+func describe(ev Event) string {
+	switch domain.Kind(ev.Kind) {
+	case domain.KindFeeding:
+		if ev.Feeding == nil {
+			return "feeding"
+		}
+		f := ev.Feeding
+		parts := ""
+		switch domain.FeedingMode(f.Mode) {
+		case domain.ModeBreastfeeding:
+			parts = "breastfeeding"
+		case domain.ModeBottle:
+			parts = "bottle feed"
+		default:
+			parts = "breastfeeding + bottle"
+		}
+		if f.BreastSide != nil && *f.BreastSide != "unknown" {
+			parts += " (" + *f.BreastSide + ")"
+		}
+		if f.DurationMin != nil {
+			parts += fmt.Sprintf(" %dm", *f.DurationMin)
+		}
+		switch domain.TransferStatus(f.TransferStatus) {
+		case domain.TransferEffective:
+			parts += ", transfer effective (observed)"
+		case domain.TransferUncertain:
+			parts += ", transfer uncertain"
+		}
+		for _, a := range f.Amounts {
+			if a.AmountML == nil {
+				parts += fmt.Sprintf(", %s amount unknown", a.Kind)
+			} else {
+				parts += fmt.Sprintf(", %s %.1fml", a.Kind, *a.AmountML)
+			}
+		}
+		if ev.Status == "void" {
+			parts += " [void]"
+		}
+		return parts
+	case domain.KindDiaper:
+		if ev.Diaper == nil {
+			return "diaper"
+		}
+		out := "diaper " + ev.Diaper.Classification
+		if ev.Status == "void" {
+			out += " [void]"
+		}
+		return out
+	}
+	return ev.Kind
+}
