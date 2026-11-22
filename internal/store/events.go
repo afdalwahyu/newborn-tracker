@@ -128,7 +128,10 @@ func (s *Store) RecordFeeding(ctx context.Context, opt RecordOptions, in domain.
 		opt.Actor.Parent.ID, opt.Actor.ChatID, opt.Actor.ChatType, opt.Actor.MessageID, key,
 		nullStr(&in.Note), formatTime(now), formatTime(now)); err != nil {
 		if isUniqueViolation(err) {
-			// A concurrent duplicate: return the winner instead of failing.
+			// A concurrent duplicate: return the winner instead of failing. The
+			// transaction must be released first — the pool is a single connection,
+			// so querying through s.db while this tx holds it would deadlock.
+			_ = tx.Rollback()
 			if existing, ok, e := s.eventByIdempotencyKey(ctx, key); e == nil && ok {
 				return RecordResult{Event: existing, Duplicate: true}, nil
 			}
@@ -230,6 +233,7 @@ func (s *Store) RecordDiaper(ctx context.Context, opt RecordOptions, in domain.D
 		opt.Actor.Parent.ID, opt.Actor.ChatID, opt.Actor.ChatType, opt.Actor.MessageID, key,
 		nullStr(&in.Note), formatTime(now), formatTime(now)); err != nil {
 		if isUniqueViolation(err) {
+			_ = tx.Rollback()
 			if existing, ok, e := s.eventByIdempotencyKey(ctx, key); e == nil && ok {
 				return RecordResult{Event: existing, Duplicate: true}, nil
 			}
@@ -450,6 +454,9 @@ func (s *Store) QueryEvents(ctx context.Context, f QueryFilter) ([]Event, int, e
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
+	// Close before loading detail: the pool holds a single connection, so a
+	// nested query while this cursor is open would deadlock.
+	rows.Close()
 	for i := range out {
 		if err := s.loadDetail(ctx, &out[i]); err != nil {
 			return nil, 0, err

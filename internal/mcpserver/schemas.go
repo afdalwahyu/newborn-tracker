@@ -6,9 +6,12 @@ package mcpserver
 // validates arguments against these schemas, and an undeclared property would be
 // rejected before the handler could explain itself.
 
-// identitySchema documents the adapter-injected caller context.
-const identitySchema = `{
-  "_identity": {
+// identitySchema is a JSON object *member list* (no outer braces): it is spliced
+// into a schema's "properties" object, so wrapping it in braces again would both
+// duplicate the brace and produce invalid JSON. A syntax error here does not fail
+// at build time — it makes tools/list emit nothing and the client hangs — so
+// TestSchemasAreValidJSON guards it.
+const identitySchema = `"_identity": {
     "type": "object",
     "description": "Injected by the Hermes identity adapter from the trusted WhatsApp session. Never set this yourself — the tracker verifies its HMAC signature and rejects calls without a valid one.",
     "properties": {
@@ -26,8 +29,7 @@ const identitySchema = `{
 
 // feedingProperties is shared by record_feeding and correct_event so both
 // surfaces accept exactly the same feeding vocabulary.
-const feedingProperties = `{
-  "mode": {
+const feedingProperties = `"mode": {
     "type": "string",
     "enum": ["breastfeeding", "bottle", "breastfeeding_and_bottle"],
     "description": "How the feed was delivered. Use 'breastfeeding' for a direct breastfeed with no bottle, 'bottle' for expressed milk / formula / donor milk only, 'breastfeeding_and_bottle' when a breastfeed was followed or supplemented by a bottle in the same episode."
@@ -93,8 +95,7 @@ const feedingProperties = `{
     "type": "string",
     "maxLength": 500,
     "description": "Short free-text note from the parent that does not fit the structured fields."
-  }
-}`
+  }`
 
 const recordFeedingSchema = `{
   "type": "object",
@@ -168,7 +169,7 @@ const correctEventSchema = `{
     "feeding": {
       "type": "object",
       "description": "Replacement feeding payload — send the COMPLETE corrected feeding record, not just the changed field. Only for feeding events.",
-      "properties": ` + feedingProperties + `,
+      "properties": {` + feedingProperties + `},
       "required": ["mode"],
       "additionalProperties": false
     },

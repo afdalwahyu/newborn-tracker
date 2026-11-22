@@ -80,6 +80,9 @@ func newClient(t *testing.T) *client.Client {
 	defer cancel()
 	if _, err := c.Initialize(ctx, mcp.InitializeRequest{
 		Params: mcp.InitializeParams{
+			// Negotiate the newest revision the SDK offers. Do not downgrade this to
+			// mask a server-side bug: an earlier hang here was an invalid JSON tool
+			// schema, not a protocol mismatch.
 			ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
 			ClientInfo:      mcp.Implementation{Name: "e2e-test", Version: "0.0.1"},
 		},
