@@ -131,8 +131,12 @@ audit_log         every mutation with actor, chat and message ids
 
 Rules that the schema enforces rather than documents:
 
-* `events.idempotency_key` is `UNIQUE` → a replayed WhatsApp message cannot create a
-  second event (`sha256(kind|message_id)`).
+* `events.idempotency_key` is `UNIQUE` → a replayed call cannot create a second event.
+  The key covers `kind`, the WhatsApp `message_id`, the explicitly stated
+  `occurred_at`, and a fingerprint of the clinical content — so one message that
+  reports several events ("BAB jam 00.30, BAK jam 03.10") stores several rows, while
+  an identical retry returns the original with `duplicate: true`. An omitted
+  `occurred_at` stays out of the key so retries stay stable.
 * Rows are never deleted: a correction writes `event_revisions` + `audit_log` and bumps
   `revision`; a void sets `status='void'` (hidden from normal queries, visible with
   `include_void`).
