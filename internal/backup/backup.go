@@ -155,23 +155,3 @@ func (m *Manager) prune() (int, error) {
 	}
 	return removed, nil
 }
-
-// Loop runs Run immediately and then on every tick until ctx is cancelled.
-func (m *Manager) Loop(ctx context.Context, interval time.Duration) {
-	if interval <= 0 {
-		return
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if _, err := m.Run(ctx); err != nil {
-				// Logged by caller wrapper.
-				_ = err
-			}
-		}
-	}
-}
