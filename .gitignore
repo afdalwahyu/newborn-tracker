@@ -1,0 +1,6 @@
+/bin/
+deploy/.env
+deploy/backups/
+*.db
+*.db-wal
+*.db-shm

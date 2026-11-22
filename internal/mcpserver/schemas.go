@@ -1,0 +1,224 @@
+package mcpserver
+
+// JSON Schemas are written by hand (rather than generated from Go structs) for
+// two reasons: every property carries ownership guidance the model needs, and the
+// signed caller envelope `_identity` must be declared explicitly — the MCP SDK
+// validates arguments against these schemas, and an undeclared property would be
+// rejected before the handler could explain itself.
+
+// identitySchema documents the adapter-injected caller context.
+const identitySchema = `{
+  "_identity": {
+    "type": "object",
+    "description": "Injected by the Hermes identity adapter from the trusted WhatsApp session. Never set this yourself — the tracker verifies its HMAC signature and rejects calls without a valid one.",
+    "properties": {
+      "v": {"type": "integer"},
+      "actor_wa_id": {"type": "string"},
+      "actor_name": {"type": "string"},
+      "chat_id": {"type": "string"},
+      "chat_type": {"type": "string", "enum": ["dm", "group"]},
+      "message_id": {"type": "string"},
+      "issued_at": {"type": "integer"},
+      "sig": {"type": "string"}
+    },
+    "required": ["v", "actor_wa_id", "chat_id", "chat_type", "message_id", "issued_at", "sig"]
+  }`
+
+// feedingProperties is shared by record_feeding and correct_event so both
+// surfaces accept exactly the same feeding vocabulary.
+const feedingProperties = `{
+  "mode": {
+    "type": "string",
+    "enum": ["breastfeeding", "bottle", "breastfeeding_and_bottle"],
+    "description": "How the feed was delivered. Use 'breastfeeding' for a direct breastfeed with no bottle, 'bottle' for expressed milk / formula / donor milk only, 'breastfeeding_and_bottle' when a breastfeed was followed or supplemented by a bottle in the same episode."
+  },
+  "breast_side": {
+    "type": "string",
+    "enum": ["left", "right", "both", "unknown"],
+    "description": "Side(s) offered at the breast. Omit or use 'unknown' when the parent did not say. Not allowed for mode=bottle."
+  },
+  "duration_min": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 240,
+    "description": "Minutes at the breast as observed by the parent. This is a DURATION only: never present it, convert it, or reason about it as millilitres of milk. Omit when the parent did not give a duration."
+  },
+  "transfer_status": {
+    "type": "string",
+    "enum": ["effective", "uncertain", "unknown"],
+    "default": "unknown",
+    "description": "What the parent OBSERVED about milk transfer. Use 'effective' only when they explicitly described effective suckling/swallowing; use 'uncertain' when they expressed doubt; use 'unknown' (default) when they said nothing about it. Duration is never evidence of transfer."
+  },
+  "latch_observed": {
+    "type": "boolean",
+    "description": "true only if the parent explicitly reported a good/observed latch. false if they reported a poor or absent latch. Omit when unstated — omitted is not false."
+  },
+  "swallow_observed": {
+    "type": "boolean",
+    "description": "true only if the parent explicitly reported hearing/seeing swallowing. Omit when unstated."
+  },
+  "observations": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "The parent's own words about latch, swallowing, or how the feed went. Quote them; do not interpret."
+  },
+  "amounts": {
+    "type": "array",
+    "maxItems": 4,
+    "description": "Supplementation / expressed milk given in this feed, one entry per kind. Omit when nothing was given by bottle or spoon.",
+    "items": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["hand_expressed_colostrum", "expressed_breast_milk", "formula", "donor_milk"]
+        },
+        "amount_ml": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 500,
+          "description": "Measured volume in ml. Use 0 only when the parent said none was taken. Use null (or omit) when an amount was given but is unknown — never estimate."
+        },
+        "notes": {"type": "string", "maxLength": 200}
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    }
+  },
+  "occurred_at": {
+    "type": "string",
+    "description": "When the feed HAPPENED, if not now. RFC3339 with offset (2026-11-22T03:10:00+07:00), or a local time in the household timezone (2026-11-22T03:10, 2026-11-22 03:10, or 03:10 for today). Omit when the parent is reporting in real time."
+  },
+  "note": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Short free-text note from the parent that does not fit the structured fields."
+  }
+}`
+
+const recordFeedingSchema = `{
+  "type": "object",
+  "properties": {
+    ` + feedingProperties + `,
+    ` + identitySchema + `
+  },
+  "required": ["mode"],
+  "additionalProperties": false
+}`
+
+const recordDiaperSchema = `{
+  "type": "object",
+  "properties": {
+    "classification": {
+      "type": "string",
+      "enum": ["wet", "meconium", "transitional", "mixed", "unknown"],
+      "description": "What was in the diaper: 'wet' (urine only), 'meconium' (first dark sticky stools), 'transitional' (greenish-brown changing stools), 'mixed' (urine and stool together), 'unknown' (a change happened but the content was not noted)."
+    },
+    "occurred_at": {
+      "type": "string",
+      "description": "When the diaper change HAPPENED, if not now. RFC3339 with offset, or a local time in the household timezone (2026-11-22T03:10, 2026-11-22 03:10, or 03:10 for today)."
+    },
+    "note": {"type": "string", "maxLength": 500},
+    ` + identitySchema + `
+  },
+  "required": ["classification"],
+  "additionalProperties": false
+}`
+
+const getDailySummarySchema = `{
+  "type": "object",
+  "properties": {
+    "date": {
+      "type": "string",
+      "description": "Local calendar day as YYYY-MM-DD in the household timezone. Omit for today."
+    },
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
+const queryEventsSchema = `{
+  "type": "object",
+  "properties": {
+    "from_date": {"type": "string", "description": "First local day to include, YYYY-MM-DD. Defaults to 7 days before to_date."},
+    "to_date": {"type": "string", "description": "Last local day to include, YYYY-MM-DD. Defaults to today."},
+    "kind": {"type": "string", "enum": ["feeding", "diaper", "all"], "description": "Filter by event kind. Default all."},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Page size, default 50."},
+    "offset": {"type": "integer", "minimum": 0, "description": "Rows to skip, for paging. Default 0."},
+    "include_void": {"type": "boolean", "description": "Include events that were voided by a correction. Default false."},
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
+const correctEventSchema = `{
+  "type": "object",
+  "properties": {
+    "event_id": {"type": "string", "description": "The event_id returned when the record was created."},
+    "reason": {
+      "type": "string",
+      "maxLength": 400,
+      "description": "Why the record is being changed, in the parent's words. Required: it is stored in the audit history."
+    },
+    "void": {
+      "type": "boolean",
+      "description": "true marks the whole record as void (recorded by mistake). Cannot be combined with field changes."
+    },
+    "occurred_at": {"type": "string", "description": "Corrected occurrence time, same formats as record_feeding."},
+    "feeding": {
+      "type": "object",
+      "description": "Replacement feeding payload — send the COMPLETE corrected feeding record, not just the changed field. Only for feeding events.",
+      "properties": ` + feedingProperties + `,
+      "required": ["mode"],
+      "additionalProperties": false
+    },
+    "diaper": {
+      "type": "object",
+      "description": "Replacement diaper payload. Only for diaper events.",
+      "properties": {
+        "classification": {"type": "string", "enum": ["wet", "meconium", "transitional", "mixed", "unknown"]}
+      },
+      "required": ["classification"],
+      "additionalProperties": false
+    },
+    "note": {"type": "string", "maxLength": 500},
+    ` + identitySchema + `
+  },
+  "required": ["event_id", "reason"],
+  "additionalProperties": false
+}`
+
+const getBabyProfileSchema = `{
+  "type": "object",
+  "properties": {
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
+// Tool descriptions are written for an LLM reader: what the tool does, what it
+// must NOT infer, and what a good call looks like.
+const (
+	descRecordFeeding = `Record ONE feeding event for the baby. Record what the parent observed — never infer.
+
+Rules that matter:
+- A breastfeeding duration is a duration, not an amount of milk. Never convert minutes to millilitres and never claim a breastfeed delivered a volume.
+- Only set transfer_status="effective" when the parent explicitly described effective suckling or swallowing. Otherwise "uncertain" (they doubted) or "unknown" (they said nothing).
+- Omitting a field means "not recorded". Do not fill gaps with assumptions; never send 0 for an unknown amount (0 means "none taken").
+- amount_ml null = an amount was given but is unknown. Omit amounts entirely when no bottle/spoon feed happened.
+- Report each feeding once, as one call. If the parent reports a feed and a diaper in one message, call record_feeding and record_diaper separately.
+
+The speaker is identified by the signed envelope injected by Hermes; do not pass a sender id. Repeated calls from the same WhatsApp message return the original event with duplicate=true instead of creating a second record.`
+
+	descRecordDiaper = `Record ONE diaper change. classification is required and must be one of wet, meconium, transitional, mixed, unknown. Use "unknown" when a change happened but the parent did not describe the contents — do not guess. Report each change once, one call each.`
+
+	descDailySummary = `Daily totals and the chronological timeline for one local calendar day in the household timezone (default Asia/Jakarta).
+
+Read the response carefully before speaking: counts describe RECORDED events only. A zero means nothing was recorded, not that nothing happened, and data_quality.missing lists the gaps. Never tell a parent the baby is "adequately fed" or "not feeding enough" from these counts — this tool does not assess intake, and you must not invent thresholds.`
+
+	descQueryEvents = `Query recorded events over a date range, newest data paged via limit/offset. Returns actual database rows with their event_id, so use it for questions like "how many wet diapers yesterday", "when was the last feed", or to find an event_id before correcting it. Voided events are excluded unless include_void=true.`
+
+	descCorrectEvent = `Correct or void an existing record, preserving audit history. Send the COMPLETE corrected record (the whole feeding payload, not just the changed field) plus a reason in the parent's words. Nothing is deleted: the previous version is kept in event_revisions and the correction is attributed to the parent who sent it. Use void=true only when the record should not have existed at all.`
+
+	descBabyProfile = `Return the baby profile (name, birth date/time, birth measurements, gestational age, delivery information) and the authorized parents. Birth weight/length/head circumference are profile facts, not growth tracking.`
+)
