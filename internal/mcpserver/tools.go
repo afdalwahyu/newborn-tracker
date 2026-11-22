@@ -1,0 +1,381 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/afdal/newborn-tracker/internal/domain"
+	"github.com/afdal/newborn-tracker/internal/store"
+)
+
+// ---------------------------------------------------------------------------
+// Argument shapes
+// ---------------------------------------------------------------------------
+
+type amountArg struct {
+	Kind     string   `json:"kind"`
+	AmountML *float64 `json:"amount_ml"`
+	Notes    *string  `json:"notes"`
+}
+
+type feedingArg struct {
+	Mode            string      `json:"mode"`
+	BreastSide      *string     `json:"breast_side"`
+	DurationMin     *int        `json:"duration_min"`
+	TransferStatus  *string     `json:"transfer_status"`
+	LatchObserved   *bool       `json:"latch_observed"`
+	SwallowObserved *bool       `json:"swallow_observed"`
+	Observations    *string     `json:"observations"`
+	Amounts         []amountArg `json:"amounts"`
+	OccurredAt      *string     `json:"occurred_at"`
+	Note            *string     `json:"note"`
+}
+
+type diaperArg struct {
+	Classification string  `json:"classification"`
+	OccurredAt     *string `json:"occurred_at"`
+	Note           *string `json:"note"`
+}
+
+func decodeArgs(req mcp.CallToolRequest, target any) *toolError {
+	raw := req.GetArguments()
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return &toolError{Code: "invalid_argument", Message: "arguments could not be read as JSON"}
+	}
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	if err := dec.Decode(target); err != nil {
+		return &toolError{Code: "invalid_argument", Message: "arguments do not match the tool schema: " + err.Error()}
+	}
+	return nil
+}
+
+func (a feedingArg) toDomain() domain.FeedingInput {
+	in := domain.FeedingInput{
+		Mode:            domain.FeedingMode(a.Mode),
+		DurationMin:     a.DurationMin,
+		LatchObserved:   a.LatchObserved,
+		SwallowObserved: a.SwallowObserved,
+	}
+	if a.BreastSide != nil {
+		side := domain.BreastSide(*a.BreastSide)
+		in.BreastSide = &side
+	}
+	if a.TransferStatus != nil {
+		in.TransferStatus = domain.TransferStatus(*a.TransferStatus)
+	}
+	if a.Observations != nil {
+		in.Observations = *a.Observations
+	}
+	if a.Note != nil {
+		in.Note = *a.Note
+	}
+	for _, am := range a.Amounts {
+		out := domain.AmountInput{Kind: domain.AmountKind(am.Kind), AmountML: am.AmountML}
+		if am.Notes != nil {
+			out.Notes = *am.Notes
+		}
+		in.Amounts = append(in.Amounts, out)
+	}
+	return in
+}
+
+// ---------------------------------------------------------------------------
+// record_feeding
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleRecordFeeding(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args feedingArg
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	occurred, te := parseOccurredAt(derefString(args.OccurredAt), s.store.Location(), c.now)
+	if te != nil {
+		return nil, te
+	}
+	res, err := s.store.RecordFeeding(ctx, store.RecordOptions{
+		Actor: c.actor, OccurredAt: occurred, Now: c.now,
+	}, args.toDomain())
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return map[string]any{
+		"duplicate": res.Duplicate,
+		"event":     res.Event,
+		"message":   confirmation(res),
+	}, nil
+}
+
+// ---------------------------------------------------------------------------
+// record_diaper
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleRecordDiaper(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args diaperArg
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	occurred, te := parseOccurredAt(derefString(args.OccurredAt), s.store.Location(), c.now)
+	if te != nil {
+		return nil, te
+	}
+	in := domain.DiaperInput{Classification: domain.DiaperClass(args.Classification)}
+	if args.Note != nil {
+		in.Note = *args.Note
+	}
+	res, err := s.store.RecordDiaper(ctx, store.RecordOptions{
+		Actor: c.actor, OccurredAt: occurred, Now: c.now,
+	}, in)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return map[string]any{
+		"duplicate": res.Duplicate,
+		"event":     res.Event,
+		"message":   confirmation(res),
+	}, nil
+}
+
+func confirmation(res store.RecordResult) string {
+	who := res.Event.RecordedBy.DisplayName
+	at := res.Event.OccurredAt.Format("15:04")
+	if res.Duplicate {
+		return fmt.Sprintf("This message was already recorded (event %s, %s at %s) — nothing was added twice.",
+			res.Event.EventID, res.Event.Kind, at)
+	}
+	if res.Event.Status == "void" {
+		return fmt.Sprintf("Recorded by %s at %s and currently void.", who, at)
+	}
+	return fmt.Sprintf("Recorded %s by %s at %s (event %s).", res.Event.Kind, who, at, res.Event.EventID)
+}
+
+// ---------------------------------------------------------------------------
+// get_daily_summary
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleDailySummary(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args struct {
+		Date *string `json:"date"`
+	}
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	sum, err := s.store.DailySummary(ctx, derefString(args.Date))
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return sum, nil
+}
+
+// ---------------------------------------------------------------------------
+// query_events
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleQueryEvents(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args struct {
+		FromDate    *string `json:"from_date"`
+		ToDate      *string `json:"to_date"`
+		Kind        *string `json:"kind"`
+		Limit       *int    `json:"limit"`
+		Offset      *int    `json:"offset"`
+		IncludeVoid *bool   `json:"include_void"`
+	}
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	loc := s.store.Location()
+	now := c.now
+
+	toDate := derefString(args.ToDate)
+	if toDate == "" {
+		toDate = now.In(loc).Format("2006-01-02")
+	}
+	fromDate := derefString(args.FromDate)
+	if fromDate == "" {
+		base, err := time.ParseInLocation("2006-01-02", toDate, loc)
+		if err != nil {
+			return nil, &toolError{Code: "invalid_argument", Field: "to_date", Message: "to_date must be YYYY-MM-DD"}
+		}
+		fromDate = base.AddDate(0, 0, -6).Format("2006-01-02")
+	}
+
+	from, err := time.ParseInLocation("2006-01-02", fromDate, loc)
+	if err != nil {
+		return nil, &toolError{Code: "invalid_argument", Field: "from_date", Message: "from_date must be YYYY-MM-DD"}
+	}
+	to, err := time.ParseInLocation("2006-01-02", toDate, loc)
+	if err != nil {
+		return nil, &toolError{Code: "invalid_argument", Field: "to_date", Message: "to_date must be YYYY-MM-DD"}
+	}
+	if to.Before(from) {
+		return nil, &toolError{Code: "invalid_argument", Field: "to_date", Message: "to_date must not be before from_date"}
+	}
+	if to.Sub(from) > 400*24*time.Hour {
+		return nil, &toolError{Code: "invalid_argument", Field: "from_date", Message: "range must be 400 days or less"}
+	}
+
+	kind := derefString(args.Kind)
+	if kind == "all" {
+		kind = ""
+	}
+	if kind != "" && !domain.Kind(kind).Valid() {
+		return nil, &toolError{Code: "invalid_argument", Field: "kind", Message: "kind must be feeding, diaper or all"}
+	}
+
+	limit := 50
+	if args.Limit != nil {
+		limit = *args.Limit
+	}
+	offset := 0
+	if args.Offset != nil {
+		offset = *args.Offset
+	}
+
+	events, total, err := s.store.QueryEvents(ctx, store.QueryFilter{
+		From:        from.UTC(),
+		To:          to.AddDate(0, 0, 1).UTC(),
+		Kind:        kind,
+		Limit:       limit,
+		Offset:      offset,
+		IncludeVoid: args.IncludeVoid != nil && *args.IncludeVoid,
+	})
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	if events == nil {
+		events = []store.Event{}
+	}
+	return map[string]any{
+		"from_date":      fromDate,
+		"to_date":        toDate,
+		"timezone":       loc.String(),
+		"kind":           orAll(kind),
+		"total_matching": total,
+		"returned":       len(events),
+		"limit":          limit,
+		"offset":         offset,
+		"has_more":       offset+len(events) < total,
+		"events":         events,
+	}, nil
+}
+
+func orAll(kind string) string {
+	if kind == "" {
+		return "all"
+	}
+	return kind
+}
+
+// ---------------------------------------------------------------------------
+// correct_event
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleCorrectEvent(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args struct {
+		EventID    string      `json:"event_id"`
+		Reason     string      `json:"reason"`
+		Void       *bool       `json:"void"`
+		OccurredAt *string     `json:"occurred_at"`
+		Feeding    *feedingArg `json:"feeding"`
+		Diaper     *diaperArg  `json:"diaper"`
+		Note       *string     `json:"note"`
+	}
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+
+	corr := store.Correction{Reason: args.Reason, Note: args.Note}
+	if args.Void != nil {
+		corr.Void = *args.Void
+	}
+	if args.OccurredAt != nil && strings.TrimSpace(*args.OccurredAt) != "" {
+		at, te := parseOccurredAt(*args.OccurredAt, s.store.Location(), c.now)
+		if te != nil {
+			return nil, te
+		}
+		corr.OccurredAt = &at
+	}
+	if args.Feeding != nil {
+		in := args.Feeding.toDomain()
+		corr.Feeding = &in
+	}
+	if args.Diaper != nil {
+		corr.Diaper = &domain.DiaperInput{
+			Classification: domain.DiaperClass(args.Diaper.Classification),
+		}
+		if args.Diaper.Note != nil && corr.Note == nil {
+			corr.Note = args.Diaper.Note
+		}
+	}
+
+	res, err := s.store.CorrectEvent(ctx, store.RecordOptions{Actor: c.actor, Now: c.now}, args.EventID, corr)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	revisions, err := s.store.Revisions(ctx, res.Event.EventID)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return map[string]any{
+		"duplicate": res.Duplicate,
+		"event":     res.Event,
+		"revision":  res.Event.Revision,
+		"history":   revisions,
+		"message": fmt.Sprintf("Correction saved by %s. The previous version is kept in the audit history; the record is now revision %d.",
+			res.Event.RecordedBy.DisplayName, res.Event.Revision),
+	}, nil
+}
+
+// ---------------------------------------------------------------------------
+// get_baby_profile
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleBabyProfile(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	baby, err := s.store.GetBaby(ctx)
+	if err != nil {
+		if err.Error() != "" && strings.Contains(err.Error(), "not found") {
+			return map[string]any{
+				"profile": nil,
+				"message": "No baby profile has been created yet. Events cannot be recorded until one exists.",
+			}, nil
+		}
+		return nil, toToolError(err)
+	}
+	parents, err := s.store.ListParents(ctx)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	loc := s.store.Location()
+	age := c.now.In(loc).Sub(baby.BirthAt.In(loc))
+
+	out := map[string]any{
+		"profile": baby,
+		"age": map[string]any{
+			"days":  int(age.Hours() / 24),
+			"hours": int(age.Hours()),
+		},
+		"timezone": loc.String(),
+	}
+	people := make([]map[string]any, 0, len(parents))
+	for _, p := range parents {
+		people = append(people, map[string]any{
+			"display_name": p.DisplayName,
+			"role":         p.Role,
+			"active":       p.Active,
+		})
+	}
+	out["authorized_parents"] = people
+	return out, nil
+}
+
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}

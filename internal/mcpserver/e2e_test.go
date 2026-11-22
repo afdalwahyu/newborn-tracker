@@ -1,0 +1,468 @@
+package mcpserver_test
+
+// End-to-end tests: they build the real binary, launch it exactly as the Hermes
+// gateway does (`newborn mcp` over stdio) and speak MCP to it. Nothing is stubbed,
+// so schema validation, authentication and SQLite all run for real.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/afdal/newborn-tracker/internal/identity"
+)
+
+const testSecret = "e2e-secret-0123456789abcdef"
+
+var (
+	binaryPath string
+	dbDir      string
+)
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "newborn-e2e")
+	if err != nil {
+		panic(err)
+	}
+	dbDir = dir
+	binaryPath = filepath.Join(dir, "newborn")
+
+	build := exec.Command("go", "build", "-o", binaryPath, "github.com/afdal/newborn-tracker/cmd/newborn")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "build failed: %v\n%s\n", err, out)
+		os.Exit(1)
+	}
+
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// dbPathFor keeps every test on its own database so one test's records cannot
+// change another test's counts.
+func dbPathFor(t *testing.T) string {
+	name := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
+	return filepath.Join(dbDir, name+".db")
+}
+
+func serverEnv(t *testing.T) []string {
+	t.Helper()
+	return append(os.Environ(),
+		"NEWBORN_DB_PATH="+dbPathFor(t),
+		"NEWBORN_TZ=Asia/Jakarta",
+		"NEWBORN_IDENTITY_SECRET="+testSecret,
+		"NEWBORN_IDENTITY_MAX_SKEW=5m",
+		"NEWBORN_PARENTS="+`[{"wa_id":"628111@s.whatsapp.net","display_name":"Afdal","role":"father"},`+
+			`{"wa_id":"628222@s.whatsapp.net","display_name":"Rizka","role":"mother"}]`,
+		"NEWBORN_LOG_LEVEL=error",
+	)
+}
+
+func newClient(t *testing.T) *client.Client {
+	t.Helper()
+	c, err := client.NewStdioMCPClient(binaryPath, serverEnv(t), "mcp")
+	if err != nil {
+		t.Fatalf("start client: %v", err)
+	}
+	t.Cleanup(func() { c.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := c.Initialize(ctx, mcp.InitializeRequest{
+		Params: mcp.InitializeParams{
+			ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
+			ClientInfo:      mcp.Implementation{Name: "e2e-test", Version: "0.0.1"},
+		},
+	}); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	return c
+}
+
+// seedProfile creates the baby profile the way an operator would, once.
+func seedProfile(t *testing.T) {
+	t.Helper()
+	cmd := exec.Command(binaryPath, "profile", "init",
+		"--name", "Alta",
+		"--birth-at", "2026-11-18T21:40:00+07:00",
+		"--birth-weight-g", "3100",
+		"--birth-length-mm", "490",
+		"--head-circumference-mm", "340",
+		"--gestational-age", "38w3d",
+		"--delivery-mode", "vaginal")
+	cmd.Env = serverEnv(t)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("profile init: %v\n%s", err, out)
+	}
+}
+
+func envelope(waID, name, chatID, chatType, messageID string) map[string]any {
+	env := identity.SignEnvelope(testSecret, identity.Envelope{
+		Version:   identity.EnvelopeVersion,
+		ActorWaID: waID,
+		ActorName: name,
+		ChatID:    chatID,
+		ChatType:  chatType,
+		MessageID: messageID,
+		IssuedAt:  time.Now().Unix(),
+	})
+	b, _ := json.Marshal(env)
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+func call(t *testing.T, c *client.Client, name string, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := c.CallTool(ctx, mcp.CallToolRequest{
+		Params: mcp.CallToolParams{Name: name, Arguments: args},
+	})
+	if err != nil {
+		t.Fatalf("call %s: %v", name, err)
+	}
+	return res
+}
+
+func structured(t *testing.T, res *mcp.CallToolResult) map[string]any {
+	t.Helper()
+	var body map[string]any
+	switch sc := res.StructuredContent.(type) {
+	case map[string]any:
+		body = sc
+	default:
+		raw, _ := json.Marshal(sc)
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("structured content not usable: %v (%T)", err, res.StructuredContent)
+		}
+	}
+	return body
+}
+
+func dataOf(t *testing.T, res *mcp.CallToolResult) map[string]any {
+	t.Helper()
+	body := structured(t, res)
+	if res.IsError {
+		t.Fatalf("expected success, got error: %v", body["error"])
+	}
+	data, ok := body["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing data object: %#v", body)
+	}
+	return data
+}
+
+func errorOf(t *testing.T, res *mcp.CallToolResult) map[string]any {
+	t.Helper()
+	body := structured(t, res)
+	if !res.IsError {
+		t.Fatalf("expected an error result, got success: %#v", body)
+	}
+	e, ok := body["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing error object: %#v", body)
+	}
+	return e
+}
+
+func TestToolsAreListedWithDescriptions(t *testing.T) {
+	c := newClient(t)
+	ctx := context.Background()
+	list, err := c.ListTools(ctx, mcp.ListToolsRequest{})
+	if err != nil {
+		t.Fatalf("list tools: %v", err)
+	}
+	want := []string{"record_feeding", "record_diaper", "get_daily_summary", "query_events", "correct_event", "get_baby_profile"}
+	got := map[string]bool{}
+	for _, tool := range list.Tools {
+		got[tool.Name] = true
+		if len(tool.Description) < 40 {
+			t.Errorf("tool %s has a too-short description", tool.Name)
+		}
+	}
+	for _, w := range want {
+		if !got[w] {
+			t.Errorf("missing tool %s", w)
+		}
+	}
+	if len(list.Tools) != len(want) {
+		t.Errorf("expected exactly %d tools, got %d", len(want), len(list.Tools))
+	}
+}
+
+func TestCallWithoutIdentityIsRejected(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	res := call(t, c, "record_diaper", map[string]any{"classification": "wet"})
+	if code := errorOf(t, res)["code"]; code != "unauthenticated" {
+		t.Fatalf("expected unauthenticated, got %v", code)
+	}
+}
+
+func TestForgedSignatureIsRejected(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+
+	env := envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-FORGE")
+	env["sig"] = strings.Repeat("0", 64)
+
+	res := call(t, c, "record_diaper", map[string]any{
+		"classification": "wet",
+		"_identity":      env,
+	})
+	if code := errorOf(t, res)["code"]; code != "unauthenticated" {
+		t.Fatalf("expected unauthenticated for a forged signature, got %v", code)
+	}
+}
+
+func TestUnknownSenderIsRejected(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+
+	// Correctly signed by the shared secret, but the actor is not a parent —
+	// e.g. another member of the family group.
+	res := call(t, c, "record_diaper", map[string]any{
+		"classification": "wet",
+		"_identity":      envelope("628999@s.whatsapp.net", "Cousin", "120@g.us", "group", "MSG-X"),
+	})
+	e := errorOf(t, res)
+	if e["code"] != "unauthorized_sender" {
+		t.Fatalf("expected unauthorized_sender, got %v", e["code"])
+	}
+	if e["hint"] == nil {
+		t.Fatal("expected a hint explaining how to authorize a parent")
+	}
+}
+
+func TestReadToolsAlsoRequireIdentity(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	for _, tool := range []string{"get_baby_profile", "get_daily_summary", "query_events"} {
+		res := call(t, c, tool, map[string]any{})
+		if code := errorOf(t, res)["code"]; code != "unauthenticated" {
+			t.Fatalf("%s without identity: expected unauthenticated, got %v", tool, code)
+		}
+	}
+}
+
+func TestFatherAndMotherShareRecordsWithAttribution(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+
+	father := envelope("628111@s.whatsapp.net", "Afdal", "120@g.us", "group", "MSG-F1")
+	feed := call(t, c, "record_feeding", map[string]any{
+		"mode":             "breastfeeding",
+		"breast_side":      "left",
+		"duration_min":     12,
+		"swallow_observed": true,
+		"transfer_status":  "effective",
+		"_identity":        father,
+	})
+	feedData := dataOf(t, feed)
+	if dup, _ := feedData["duplicate"].(bool); dup {
+		t.Fatal("first record flagged duplicate")
+	}
+	eventID, _ := feedData["event"].(map[string]any)["event_id"].(string)
+	if eventID == "" {
+		t.Fatal("no event id returned")
+	}
+
+	// The same WhatsApp message delivered twice must not create a second record.
+	again := dataOf(t, call(t, c, "record_feeding", map[string]any{
+		"mode": "breastfeeding", "duration_min": 12, "_identity": father,
+	}))
+	if dup, _ := again["duplicate"].(bool); !dup {
+		t.Fatal("replaying the same message created a second feeding")
+	}
+
+	mother := envelope("628222@s.whatsapp.net", "Rizka", "120@g.us", "group", "MSG-M1")
+	diaper := dataOf(t, call(t, c, "record_diaper", map[string]any{
+		"classification": "wet", "_identity": mother,
+	}))
+	if got := diaper["event"].(map[string]any)["recorded_by"].(map[string]any)["display_name"]; got != "Rizka" {
+		t.Fatalf("diaper attributed to %v, want Rizka", got)
+	}
+
+	// Both parents read the same day.
+	today := time.Now().In(mustJakarta(t)).Format("2006-01-02")
+	for _, who := range []map[string]any{father, mother} {
+		sum := dataOf(t, call(t, c, "get_daily_summary", map[string]any{"date": today, "_identity": who}))
+		feeding := sum["feeding"].(map[string]any)
+		if feeding["attempts"].(float64) != 1 || feeding["effective_breastfeeding_sessions"].(float64) != 1 {
+			t.Fatalf("feeding summary wrong: %#v", feeding)
+		}
+		diaperSummary := sum["diaper"].(map[string]any)
+		if diaperSummary["wet"].(float64) != 1 {
+			t.Fatalf("diaper summary wrong: %#v", diaperSummary)
+		}
+	}
+
+	hist := dataOf(t, call(t, c, "query_events", map[string]any{
+		"from_date": today, "to_date": today, "_identity": mother,
+	}))
+	if hist["total_matching"].(float64) != 2 {
+		t.Fatalf("shared history should contain 2 events, got %v", hist["total_matching"])
+	}
+}
+
+func TestEffectiveTransferWithoutObservationIsRejected(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	res := call(t, c, "record_feeding", map[string]any{
+		"mode":            "breastfeeding",
+		"duration_min":    20,
+		"transfer_status": "effective",
+		"_identity":       envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-OBS"),
+	})
+	e := errorOf(t, res)
+	if e["code"] != "invalid_argument" || e["field"] != "transfer_status" {
+		t.Fatalf("expected invalid_argument on transfer_status, got %#v", e)
+	}
+	if !strings.Contains(e["message"].(string), "duration alone") {
+		t.Fatalf("error should explain why: %v", e["message"])
+	}
+}
+
+func TestUnknownAmountStaysUnknownThroughSummary(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	today := time.Now().In(mustJakarta(t)).Format("2006-01-02")
+	who := envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-AMT")
+
+	dataOf(t, call(t, c, "record_feeding", map[string]any{
+		"mode": "bottle",
+		"amounts": []any{map[string]any{
+			"kind": "expressed_breast_milk", "amount_ml": nil,
+		}},
+		"_identity": who,
+	}))
+
+	sum := dataOf(t, call(t, c, "get_daily_summary", map[string]any{"date": today, "_identity": who}))
+	feeding := sum["feeding"].(map[string]any)
+	amounts := feeding["amounts"].(map[string]any)
+	ebm := amounts["expressed_breast_milk"].(map[string]any)
+	if ebm["unknown_amount_records"].(float64) != 1 {
+		t.Fatalf("unknown amount not counted: %#v", ebm)
+	}
+	if ebm["known_total_ml"] != nil {
+		t.Fatalf("unknown amount must not produce a total, got %v", ebm["known_total_ml"])
+	}
+	if feeding["supplement_known_total_ml"] != nil {
+		t.Fatalf("no measured amount exists, yet a total was reported: %v", feeding["supplement_known_total_ml"])
+	}
+	dq := sum["data_quality"].(map[string]any)
+	if dq["adequacy_assessment"] != "not_provided" {
+		t.Fatalf("tracker must not assess adequacy: %v", dq["adequacy_assessment"])
+	}
+}
+
+func TestCorrectionIsAuditable(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	who := envelope("628111@s.whatsapp.net", "Afdal", "120@g.us", "group", "MSG-COR1")
+
+	created := dataOf(t, call(t, c, "record_feeding", map[string]any{
+		"mode":      "bottle",
+		"amounts":   []any{map[string]any{"kind": "formula", "amount_ml": 30}},
+		"_identity": who,
+	}))
+	eventID := created["event"].(map[string]any)["event_id"].(string)
+
+	corrector := envelope("628222@s.whatsapp.net", "Rizka", "120@g.us", "group", "MSG-COR2")
+	fixed := dataOf(t, call(t, c, "correct_event", map[string]any{
+		"event_id": eventID,
+		"reason":   "bottle was actually 45ml, I typed 30",
+		"feeding": map[string]any{
+			"mode":    "bottle",
+			"amounts": []any{map[string]any{"kind": "formula", "amount_ml": 45}},
+		},
+		"_identity": corrector,
+	}))
+	event := fixed["event"].(map[string]any)
+	if event["revision"].(float64) != 2 {
+		t.Fatalf("expected revision 2, got %v", event["revision"])
+	}
+	amounts := event["feeding"].(map[string]any)["amounts"].([]any)
+	if got := amounts[0].(map[string]any)["amount_ml"].(float64); got != 45 {
+		t.Fatalf("amount not corrected: %v", got)
+	}
+	history := fixed["history"].([]any)
+	if len(history) != 1 {
+		t.Fatalf("expected 1 revision entry, got %d", len(history))
+	}
+	if history[0].(map[string]any)["changed_by_name"] != "Rizka" {
+		t.Fatalf("correction not attributed: %#v", history[0])
+	}
+}
+
+func TestHistoricalQueryReturnsRealRows(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	who := envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-H1")
+
+	yesterday := time.Now().In(mustJakarta(t)).AddDate(0, 0, -1).Format("2006-01-02")
+	dataOf(t, call(t, c, "record_feeding", map[string]any{
+		"mode":        "bottle",
+		"amounts":     []any{map[string]any{"kind": "donor_milk", "amount_ml": 20}},
+		"occurred_at": yesterday + "T09:15",
+		"_identity":   who,
+	}))
+
+	out := dataOf(t, call(t, c, "query_events", map[string]any{
+		"from_date": yesterday, "to_date": yesterday, "kind": "feeding", "_identity": who,
+	}))
+	events := out["events"].([]any)
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	ev := events[0].(map[string]any)
+	occurred := ev["occurred_at"].(string)
+	if !strings.HasPrefix(occurred, yesterday+"T09:15") {
+		t.Fatalf("occurrence time wrong: %s", occurred)
+	}
+	if ev["feeding"].(map[string]any)["mode"] != "bottle" {
+		t.Fatalf("event detail missing: %#v", ev)
+	}
+}
+
+func TestBabyProfileIsShared(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	for _, who := range []map[string]any{
+		envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-P1"),
+		envelope("628222@s.whatsapp.net", "Rizka", "dm-2", "dm", "MSG-P2"),
+	} {
+		out := dataOf(t, call(t, c, "get_baby_profile", map[string]any{"_identity": who}))
+		profile := out["profile"].(map[string]any)
+		if profile["baby_id"] == "" || profile["name"] != "Alta" {
+			t.Fatalf("profile wrong: %#v", profile)
+		}
+		if profile["birth_weight_g"].(float64) != 3100 {
+			t.Fatalf("birth weight wrong: %#v", profile["birth_weight_g"])
+		}
+		parents := out["authorized_parents"].([]any)
+		if len(parents) != 2 {
+			t.Fatalf("expected 2 authorized parents, got %d", len(parents))
+		}
+	}
+}
+
+func mustJakarta(t *testing.T) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		t.Fatalf("load tz: %v", err)
+	}
+	return loc
+}

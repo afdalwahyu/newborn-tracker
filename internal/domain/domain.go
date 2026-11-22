@@ -1,0 +1,377 @@
+// Package domain holds the tracker's vocabulary and the validation rules that
+// guard it. Nothing here touches the database or the network, so every rule is
+// unit-testable in isolation.
+package domain
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Kind is the event kind.
+type Kind string
+
+const (
+	KindFeeding Kind = "feeding"
+	KindDiaper  Kind = "diaper"
+)
+
+func (k Kind) Valid() bool { return k == KindFeeding || k == KindDiaper }
+
+// FeedingMode describes how the feed was delivered.
+type FeedingMode string
+
+const (
+	ModeBreastfeeding          FeedingMode = "breastfeeding"
+	ModeBottle                 FeedingMode = "bottle"
+	ModeBreastfeedingAndBottle FeedingMode = "breastfeeding_and_bottle"
+)
+
+func (m FeedingMode) Valid() bool {
+	switch m {
+	case ModeBreastfeeding, ModeBottle, ModeBreastfeedingAndBottle:
+		return true
+	}
+	return false
+}
+
+// BreastSide is the side offered during a breastfeeding attempt.
+type BreastSide string
+
+const (
+	SideLeft    BreastSide = "left"
+	SideRight   BreastSide = "right"
+	SideBoth    BreastSide = "both"
+	SideUnknown BreastSide = "unknown"
+)
+
+func (s BreastSide) Valid() bool {
+	switch s {
+	case SideLeft, SideRight, SideBoth, SideUnknown:
+		return true
+	}
+	return false
+}
+
+// TransferStatus records what was *observed* about milk transfer. It is never
+// derived from duration, and it defaults to unknown.
+type TransferStatus string
+
+const (
+	TransferEffective TransferStatus = "effective"
+	TransferUncertain TransferStatus = "uncertain"
+	TransferUnknown   TransferStatus = "unknown"
+)
+
+func (t TransferStatus) Valid() bool {
+	switch t {
+	case TransferEffective, TransferUncertain, TransferUnknown:
+		return true
+	}
+	return false
+}
+
+// AmountKind is a supplementation / expressed-milk type.
+type AmountKind string
+
+const (
+	AmountColostrum   AmountKind = "hand_expressed_colostrum"
+	AmountExpressedBM AmountKind = "expressed_breast_milk"
+	AmountFormula     AmountKind = "formula"
+	AmountDonorMilk   AmountKind = "donor_milk"
+)
+
+func (a AmountKind) Valid() bool {
+	switch a {
+	case AmountColostrum, AmountExpressedBM, AmountFormula, AmountDonorMilk:
+		return true
+	}
+	return false
+}
+
+// bottleOnly reports whether the amount kind implies a bottle/spoon feed rather
+// than a direct breastfeed.
+func (a AmountKind) bottleOnly() bool {
+	return a == AmountExpressedBM || a == AmountFormula || a == AmountDonorMilk
+}
+
+// DiaperClass is the diaper result classification.
+type DiaperClass string
+
+const (
+	DiaperWet          DiaperClass = "wet"
+	DiaperMeconium     DiaperClass = "meconium"
+	DiaperTransitional DiaperClass = "transitional"
+	DiaperMixed        DiaperClass = "mixed"
+	DiaperUnknown      DiaperClass = "unknown"
+)
+
+func (d DiaperClass) Valid() bool {
+	switch d {
+	case DiaperWet, DiaperMeconium, DiaperTransitional, DiaperMixed, DiaperUnknown:
+		return true
+	}
+	return false
+}
+
+// IsStool reports whether the classification involves stool.
+func (d DiaperClass) IsStool() bool {
+	switch d {
+	case DiaperMeconium, DiaperTransitional, DiaperMixed:
+		return true
+	}
+	return false
+}
+
+// DeliveryMode for the baby profile.
+type DeliveryMode string
+
+const (
+	DeliveryVaginal  DeliveryMode = "vaginal"
+	DeliveryCesarean DeliveryMode = "cesarean"
+	DeliveryAssisted DeliveryMode = "assisted"
+	DeliveryUnknown  DeliveryMode = "unknown"
+)
+
+func (d DeliveryMode) Valid() bool {
+	switch d {
+	case DeliveryVaginal, DeliveryCesarean, DeliveryAssisted, DeliveryUnknown:
+		return true
+	}
+	return false
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+// ValidationError is a field-scoped input error. MCP responses surface Code and
+// Field so a caller can correct the call instead of guessing.
+type ValidationError struct {
+	Field   string `json:"field"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *ValidationError) Error() string {
+	if e.Field == "" {
+		return fmt.Sprintf("%s: %s", e.Code, e.Message)
+	}
+	return fmt.Sprintf("%s: %s (%s)", e.Field, e.Message, e.Code)
+}
+
+func verr(field, code, format string, args ...any) *ValidationError {
+	return &ValidationError{Field: field, Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// AsValidationError extracts a *ValidationError from err.
+func AsValidationError(err error) (*ValidationError, bool) {
+	var ve *ValidationError
+	if errors.As(err, &ve) {
+		return ve, true
+	}
+	return nil, false
+}
+
+// ---------------------------------------------------------------------------
+// Feeding input
+// ---------------------------------------------------------------------------
+
+// AmountInput is one supplementation line. AmountML nil means "given, amount
+// unknown"; 0 means "explicitly none taken".
+type AmountInput struct {
+	Kind     AmountKind
+	AmountML *float64
+	Notes    string
+}
+
+// FeedingInput is a validated-on-submit feeding record.
+type FeedingInput struct {
+	Mode            FeedingMode
+	BreastSide      *BreastSide
+	DurationMin     *int
+	TransferStatus  TransferStatus
+	LatchObserved   *bool
+	SwallowObserved *bool
+	Observations    string
+	Amounts         []AmountInput
+	Note            string
+}
+
+// NormalizeFeeding defaults unset fields and returns a cleaned copy.
+func NormalizeFeeding(in FeedingInput) FeedingInput {
+	out := in
+	if out.TransferStatus == "" {
+		out.TransferStatus = TransferUnknown
+	}
+	out.Observations = strings.TrimSpace(out.Observations)
+	out.Note = strings.TrimSpace(out.Note)
+	for i := range out.Amounts {
+		out.Amounts[i].Notes = strings.TrimSpace(out.Amounts[i].Notes)
+	}
+	return out
+}
+
+// ValidateFeeding enforces the clinical-honesty rules:
+//
+//   - an "effective" transfer claim needs an explicit latch or swallow observation;
+//   - a pure breastfeeding record cannot carry bottle amounts;
+//   - duration is never treated as intake, so it is not required for a feed;
+//   - amount_ml is either a real measurement or absent (unknown), never guessed.
+func ValidateFeeding(in FeedingInput) error {
+	if !in.Mode.Valid() {
+		return verr("mode", "invalid_value",
+			"mode must be one of breastfeeding, bottle, breastfeeding_and_bottle (got %q)", in.Mode)
+	}
+	if in.BreastSide != nil && !in.BreastSide.Valid() {
+		return verr("breast_side", "invalid_value", "breast_side must be left, right, both or unknown")
+	}
+	if in.DurationMin != nil {
+		if *in.DurationMin < 0 || *in.DurationMin > 240 {
+			return verr("duration_min", "out_of_range", "duration_min must be between 0 and 240 minutes")
+		}
+	}
+	if !in.TransferStatus.Valid() {
+		return verr("transfer_status", "invalid_value",
+			"transfer_status must be effective, uncertain or unknown")
+	}
+
+	if in.Mode == ModeBottle {
+		if in.BreastSide != nil {
+			return verr("breast_side", "not_applicable", "breast_side does not apply to a bottle feed")
+		}
+		if in.DurationMin != nil {
+			return verr("duration_min", "not_applicable", "duration_min does not apply to a bottle feed")
+		}
+		if in.TransferStatus != TransferUnknown {
+			return verr("transfer_status", "not_applicable",
+				"transfer_status does not apply to a bottle feed; bottle feeds have a known amount or an unknown amount")
+		}
+		if in.LatchObserved != nil || in.SwallowObserved != nil {
+			return verr("latch_observed", "not_applicable",
+				"latch/swallow observations do not apply to a bottle feed")
+		}
+	}
+
+	if in.TransferStatus == TransferEffective {
+		latch := in.LatchObserved != nil && *in.LatchObserved
+		swallow := in.SwallowObserved != nil && *in.SwallowObserved
+		if !latch && !swallow {
+			return verr("transfer_status", "observation_required",
+				"transfer_status=effective requires an explicit latch_observed or swallow_observed=true observation; "+
+					"duration alone is not evidence of milk transfer — use uncertain or unknown instead")
+		}
+	}
+
+	seen := map[AmountKind]bool{}
+	for i, a := range in.Amounts {
+		field := fmt.Sprintf("amounts[%d]", i)
+		if !a.Kind.Valid() {
+			return verr(field+".kind", "invalid_value",
+				"kind must be hand_expressed_colostrum, expressed_breast_milk, formula or donor_milk")
+		}
+		if seen[a.Kind] {
+			return verr(field+".kind", "duplicate",
+				"only one %s amount is allowed per feeding record", a.Kind)
+		}
+		seen[a.Kind] = true
+		if a.AmountML != nil {
+			v := *a.AmountML
+			if v < 0 || v > 500 {
+				return verr(field+".amount_ml", "out_of_range", "amount_ml must be between 0 and 500")
+			}
+			if v != float64(int64(v*10))/10 {
+				return verr(field+".amount_ml", "invalid_value", "amount_ml supports at most one decimal place")
+			}
+		}
+		if in.Mode == ModeBreastfeeding && a.Kind.bottleOnly() {
+			return verr(field+".kind", "not_applicable",
+				"%s cannot be recorded inside a pure breastfeeding record", a.Kind)
+		}
+	}
+	return nil
+}
+
+// HasBottle reports whether the feed included any amount record.
+func (in FeedingInput) HasBottle() bool { return len(in.Amounts) > 0 }
+
+// SortedAmountKinds returns the amount kinds in canonical order (deterministic
+// output for tests and diffs).
+func SortedAmountKinds(amounts []AmountInput) []AmountKind {
+	kinds := make([]AmountKind, 0, len(amounts))
+	for _, a := range amounts {
+		kinds = append(kinds, a.Kind)
+	}
+	sort.Slice(kinds, func(i, j int) bool { return kinds[i] < kinds[j] })
+	return kinds
+}
+
+// ---------------------------------------------------------------------------
+// Diaper input
+// ---------------------------------------------------------------------------
+
+// DiaperInput is a diaper record.
+type DiaperInput struct {
+	Classification DiaperClass
+	Note           string
+}
+
+// ValidateDiaper requires an explicit classification; "unknown" is a legitimate
+// recorded answer and is stored as such rather than guessed at.
+func ValidateDiaper(in DiaperInput) error {
+	if !in.Classification.Valid() {
+		return verr("classification", "invalid_value",
+			"classification must be one of wet, meconium, transitional, mixed, unknown")
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Baby profile input
+// ---------------------------------------------------------------------------
+
+// BabyInput is the profile payload (create or patch).
+type BabyInput struct {
+	Name                *string
+	BirthAt             *time.Time
+	BirthWeightG        *int
+	BirthLengthMM       *int
+	HeadCircumferenceMM *int
+	GestationalAgeDays  *int
+	DeliveryMode        *DeliveryMode
+	DeliveryNotes       *string
+}
+
+// ValidateBaby checks the fields that are present.
+func ValidateBaby(in BabyInput) error {
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" || len(name) > 80 {
+			return verr("name", "invalid_value", "name must be 1-80 characters")
+		}
+	}
+	if in.BirthAt != nil && in.BirthAt.IsZero() {
+		return verr("birth_at", "invalid_value", "birth_at must be a real timestamp")
+	}
+	if in.BirthWeightG != nil && (*in.BirthWeightG <= 0 || *in.BirthWeightG > 8000) {
+		return verr("birth_weight_g", "out_of_range", "birth_weight_g must be between 1 and 8000 grams")
+	}
+	if in.BirthLengthMM != nil && (*in.BirthLengthMM <= 0 || *in.BirthLengthMM > 700) {
+		return verr("birth_length_mm", "out_of_range", "birth_length_mm must be between 1 and 700 mm")
+	}
+	if in.HeadCircumferenceMM != nil && (*in.HeadCircumferenceMM <= 0 || *in.HeadCircumferenceMM > 500) {
+		return verr("head_circumference_mm", "out_of_range", "head_circumference_mm must be between 1 and 500 mm")
+	}
+	if in.GestationalAgeDays != nil && (*in.GestationalAgeDays < 140 || *in.GestationalAgeDays > 320) {
+		return verr("gestational_age_days", "out_of_range",
+			"gestational_age_days must be between 140 (20w0d) and 320 (45w5d)")
+	}
+	if in.DeliveryMode != nil && !in.DeliveryMode.Valid() {
+		return verr("delivery_mode", "invalid_value",
+			"delivery_mode must be vaginal, cesarean, assisted or unknown")
+	}
+	return nil
+}

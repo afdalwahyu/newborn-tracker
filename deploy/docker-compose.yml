@@ -1,0 +1,64 @@
+# Newborn Tracker — production compose file.
+#
+# Design notes
+#   * No published ports. The MCP transport is stdio: Hermes launches
+#     `docker exec -i newborn-tracker /app/newborn mcp`, so there is no network
+#     listener to authenticate, and no public endpoint exists.
+#   * The container network is `internal`, so the tracker has no outbound or
+#     inbound path off the host network except through docker exec.
+#   * The root filesystem is read-only; only /data (SQLite) and ./backups are
+#     writable.
+#   * Secrets come from deploy/.env (chmod 600, not committed).
+
+name: newborn-tracker
+
+services:
+  tracker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        VERSION: "1.0.0"
+    image: newborn-tracker:1.0.0
+    container_name: newborn-tracker
+    restart: unless-stopped
+    env_file:
+      - .env
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # A Go service with SQLite idles around 25-40 MB; the cap is a guard rail,
+    # not a target.
+    mem_limit: 128m
+    memswap_limit: 160m
+    cpus: 0.50
+    volumes:
+      - newborn-data:/data
+      - ./backups:/backup
+    networks:
+      - tracker-internal
+    healthcheck:
+      test: ["CMD", "/app/newborn", "healthcheck"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+networks:
+  tracker-internal:
+    name: newborn-tracker-internal
+    driver: bridge
+    internal: true
+
+volumes:
+  newborn-data:
+    name: newborn-tracker-data

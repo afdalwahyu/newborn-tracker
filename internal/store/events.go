@@ -1,0 +1,468 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/afdal/newborn-tracker/internal/domain"
+)
+
+// RecordedBy identifies the parent who recorded (or last corrected) an event.
+type RecordedBy struct {
+	ParentID    string `json:"parent_id"`
+	DisplayName string `json:"display_name"`
+	Role        string `json:"role"`
+}
+
+// Amount is one supplementation line inside a feeding event.
+type Amount struct {
+	Kind     string   `json:"kind"`
+	AmountML *float64 `json:"amount_ml"`
+	Notes    *string  `json:"notes,omitempty"`
+}
+
+// Feeding is the feeding-specific projection of an event.
+type Feeding struct {
+	Mode            string   `json:"mode"`
+	BreastSide      *string  `json:"breast_side"`
+	DurationMin     *int     `json:"duration_min"`
+	TransferStatus  string   `json:"transfer_status"`
+	LatchObserved   *bool    `json:"latch_observed"`
+	SwallowObserved *bool    `json:"swallow_observed"`
+	Observations    *string  `json:"observations,omitempty"`
+	Amounts         []Amount `json:"amounts"`
+}
+
+// Diaper is the diaper-specific projection of an event.
+type Diaper struct {
+	Classification string `json:"classification"`
+}
+
+// Event is a stored tracker event with its kind-specific detail.
+type Event struct {
+	EventID    string     `json:"event_id"`
+	Kind       string     `json:"kind"`
+	OccurredAt time.Time  `json:"occurred_at"`
+	RecordedAt time.Time  `json:"recorded_at"`
+	RecordedBy RecordedBy `json:"recorded_by"`
+	Status     string     `json:"status"`
+	Revision   int        `json:"revision"`
+	Note       *string    `json:"note,omitempty"`
+	Feeding    *Feeding   `json:"feeding,omitempty"`
+	Diaper     *Diaper    `json:"diaper,omitempty"`
+}
+
+// RecordResult is returned by the record/correct operations.
+type RecordResult struct {
+	Event     Event `json:"event"`
+	Duplicate bool  `json:"duplicate"`
+}
+
+// RecordOptions carries the trusted context of a single tool call.
+type RecordOptions struct {
+	Actor      Actor
+	OccurredAt time.Time
+	Now        time.Time
+}
+
+// idempotencyKey derives the uniqueness key from the trusted WhatsApp message
+// id. The same inbound message can never create two events of the same kind,
+// while a feeding plus a diaper in one message still both succeed.
+func idempotencyKey(kind domain.Kind, messageID string) string {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return "nomsg:" + newID()
+	}
+	sum := sha256.Sum256([]byte(string(kind) + "|" + messageID))
+	return hex.EncodeToString(sum[:])
+}
+
+// RecordFeeding stores a feeding event.
+func (s *Store) RecordFeeding(ctx context.Context, opt RecordOptions, in domain.FeedingInput) (RecordResult, error) {
+	in = domain.NormalizeFeeding(in)
+	if err := domain.ValidateFeeding(in); err != nil {
+		return RecordResult{}, err
+	}
+	if opt.OccurredAt.IsZero() {
+		opt.OccurredAt = opt.Now
+	}
+	if err := s.validateOccurredAt(opt.OccurredAt); err != nil {
+		return RecordResult{}, &domain.ValidationError{Field: "occurred_at", Code: "out_of_range", Message: err.Error()}
+	}
+	baby, err := s.GetBaby(ctx)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return RecordResult{}, fmt.Errorf("%w: no baby profile yet — create it before recording events", ErrConflict)
+		}
+		return RecordResult{}, err
+	}
+
+	key := idempotencyKey(domain.KindFeeding, opt.Actor.MessageID)
+	if existing, ok, err := s.eventByIdempotencyKey(ctx, key); err != nil {
+		return RecordResult{}, err
+	} else if ok {
+		return RecordResult{Event: existing, Duplicate: true}, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RecordResult{}, err
+	}
+	defer tx.Rollback()
+
+	now := s.now()
+	eventID := newID()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO events (id, baby_id, kind, occurred_at, recorded_at, recorded_by,
+			source_chat_id, source_chat_type, source_message_id, idempotency_key, status,
+			revision, note, created_at, updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?, 'active', 1, ?, ?, ?)`,
+		eventID, baby.ID, string(domain.KindFeeding), formatTime(opt.OccurredAt), formatTime(now),
+		opt.Actor.Parent.ID, opt.Actor.ChatID, opt.Actor.ChatType, opt.Actor.MessageID, key,
+		nullStr(&in.Note), formatTime(now), formatTime(now)); err != nil {
+		if isUniqueViolation(err) {
+			// A concurrent duplicate: return the winner instead of failing.
+			if existing, ok, e := s.eventByIdempotencyKey(ctx, key); e == nil && ok {
+				return RecordResult{Event: existing, Duplicate: true}, nil
+			}
+		}
+		return RecordResult{}, fmt.Errorf("insert event: %w", err)
+	}
+
+	var side any
+	if in.BreastSide != nil {
+		side = string(*in.BreastSide)
+	}
+	var observations any
+	if in.Observations != "" {
+		observations = in.Observations
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO feeding (event_id, mode, breast_side, breast_duration_min, transfer_status,
+			latch_observed, swallow_observed, observations) VALUES (?,?,?,?,?,?,?,?)`,
+		eventID, string(in.Mode), side, nullInt(in.DurationMin), string(in.TransferStatus),
+		boolToInt(in.LatchObserved), boolToInt(in.SwallowObserved), observations); err != nil {
+		return RecordResult{}, fmt.Errorf("insert feeding: %w", err)
+	}
+	for _, a := range in.Amounts {
+		var amount any
+		if a.AmountML != nil {
+			amount = *a.AmountML
+		}
+		var notes any
+		if a.Notes != "" {
+			notes = a.Notes
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO feeding_amount (id, event_id, kind, amount_ml, notes) VALUES (?,?,?,?,?)`,
+			newID(), eventID, string(a.Kind), amount, notes); err != nil {
+			return RecordResult{}, fmt.Errorf("insert feeding amount: %w", err)
+		}
+	}
+
+	if err := insertAudit(ctx, tx, now, "record_feeding", "event", eventID, &opt.Actor, map[string]any{
+		"occurred_at":     formatTime(opt.OccurredAt),
+		"mode":            string(in.Mode),
+		"transfer_status": string(in.TransferStatus),
+		"amount_kinds":    stringSliceOfKinds(in.Amounts),
+		"event_kind":      "feeding",
+	}); err != nil {
+		return RecordResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return RecordResult{}, err
+	}
+
+	ev, err := s.GetEvent(ctx, eventID)
+	if err != nil {
+		return RecordResult{}, err
+	}
+	return RecordResult{Event: ev}, nil
+}
+
+// RecordDiaper stores a diaper event.
+func (s *Store) RecordDiaper(ctx context.Context, opt RecordOptions, in domain.DiaperInput) (RecordResult, error) {
+	if err := domain.ValidateDiaper(in); err != nil {
+		return RecordResult{}, err
+	}
+	if opt.OccurredAt.IsZero() {
+		opt.OccurredAt = opt.Now
+	}
+	if err := s.validateOccurredAt(opt.OccurredAt); err != nil {
+		return RecordResult{}, &domain.ValidationError{Field: "occurred_at", Code: "out_of_range", Message: err.Error()}
+	}
+	baby, err := s.GetBaby(ctx)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return RecordResult{}, fmt.Errorf("%w: no baby profile yet — create it before recording events", ErrConflict)
+		}
+		return RecordResult{}, err
+	}
+
+	key := idempotencyKey(domain.KindDiaper, opt.Actor.MessageID)
+	if existing, ok, err := s.eventByIdempotencyKey(ctx, key); err != nil {
+		return RecordResult{}, err
+	} else if ok {
+		return RecordResult{Event: existing, Duplicate: true}, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RecordResult{}, err
+	}
+	defer tx.Rollback()
+
+	now := s.now()
+	eventID := newID()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO events (id, baby_id, kind, occurred_at, recorded_at, recorded_by,
+			source_chat_id, source_chat_type, source_message_id, idempotency_key, status,
+			revision, note, created_at, updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?, 'active', 1, ?, ?, ?)`,
+		eventID, baby.ID, string(domain.KindDiaper), formatTime(opt.OccurredAt), formatTime(now),
+		opt.Actor.Parent.ID, opt.Actor.ChatID, opt.Actor.ChatType, opt.Actor.MessageID, key,
+		nullStr(&in.Note), formatTime(now), formatTime(now)); err != nil {
+		if isUniqueViolation(err) {
+			if existing, ok, e := s.eventByIdempotencyKey(ctx, key); e == nil && ok {
+				return RecordResult{Event: existing, Duplicate: true}, nil
+			}
+		}
+		return RecordResult{}, fmt.Errorf("insert event: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO diaper (event_id, classification) VALUES (?,?)`,
+		eventID, string(in.Classification)); err != nil {
+		return RecordResult{}, fmt.Errorf("insert diaper: %w", err)
+	}
+	if err := insertAudit(ctx, tx, now, "record_diaper", "event", eventID, &opt.Actor, map[string]any{
+		"occurred_at":    formatTime(opt.OccurredAt),
+		"classification": string(in.Classification),
+		"event_kind":     "diaper",
+	}); err != nil {
+		return RecordResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return RecordResult{}, err
+	}
+	ev, err := s.GetEvent(ctx, eventID)
+	if err != nil {
+		return RecordResult{}, err
+	}
+	return RecordResult{Event: ev}, nil
+}
+
+func stringSliceOfKinds(amounts []domain.AmountInput) []string {
+	out := make([]string, 0, len(amounts))
+	for _, a := range amounts {
+		out = append(out, string(a.Kind))
+	}
+	return out
+}
+
+func isUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint failed") || strings.Contains(msg, "constraint failed: unique")
+}
+
+func (s *Store) eventByIdempotencyKey(ctx context.Context, key string) (Event, bool, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM events WHERE idempotency_key = ?`, key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, false, nil
+	}
+	if err != nil {
+		return Event{}, false, err
+	}
+	ev, err := s.GetEvent(ctx, id)
+	if err != nil {
+		return Event{}, false, err
+	}
+	return ev, true, nil
+}
+
+// ---------------------------------------------------------------------------
+// Loading
+// ---------------------------------------------------------------------------
+
+const eventColumns = `e.id, e.kind, e.occurred_at, e.recorded_at, e.status, e.revision, e.note,
+	e.recorded_by, p.display_name, p.role, e.baby_id`
+
+// GetEvent loads one event with detail.
+func (s *Store) GetEvent(ctx context.Context, id string) (Event, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+eventColumns+` FROM events e JOIN parents p ON p.id = e.recorded_by WHERE e.id = ?`, id)
+	ev, err := s.scanEvent(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, ErrNotFound
+	}
+	if err != nil {
+		return Event{}, err
+	}
+	if err := s.loadDetail(ctx, &ev); err != nil {
+		return Event{}, err
+	}
+	return ev, nil
+}
+
+func (s *Store) scanEvent(sc interface{ Scan(...any) error }) (Event, error) {
+	var (
+		ev                 Event
+		occurred, recorded string
+		note               sql.NullString
+		babyID             string
+	)
+	err := sc.Scan(&ev.EventID, &ev.Kind, &occurred, &recorded, &ev.Status, &ev.Revision, &note,
+		&ev.RecordedBy.ParentID, &ev.RecordedBy.DisplayName, &ev.RecordedBy.Role, &babyID)
+	if err != nil {
+		return Event{}, err
+	}
+	if ev.OccurredAt, err = parseTime(occurred); err != nil {
+		return Event{}, err
+	}
+	if ev.RecordedAt, err = parseTime(recorded); err != nil {
+		return Event{}, err
+	}
+	ev.OccurredAt = ev.OccurredAt.In(s.loc)
+	ev.RecordedAt = ev.RecordedAt.In(s.loc)
+	ev.Note = strPtr(note)
+	return ev, nil
+}
+
+func (s *Store) loadDetail(ctx context.Context, ev *Event) error {
+	switch domain.Kind(ev.Kind) {
+	case domain.KindFeeding:
+		var (
+			f                  Feeding
+			side, observations sql.NullString
+			duration           sql.NullInt64
+			latch, swallow     sql.NullInt64
+		)
+		err := s.db.QueryRowContext(ctx,
+			`SELECT mode, breast_side, breast_duration_min, transfer_status, latch_observed,
+				swallow_observed, observations FROM feeding WHERE event_id = ?`, ev.EventID).
+			Scan(&f.Mode, &side, &duration, &f.TransferStatus, &latch, &swallow, &observations)
+		if err != nil {
+			return fmt.Errorf("load feeding %s: %w", ev.EventID, err)
+		}
+		f.BreastSide = strPtr(side)
+		f.DurationMin = intPtr(duration)
+		f.LatchObserved = intToBool(latch)
+		f.SwallowObserved = intToBool(swallow)
+		f.Observations = strPtr(observations)
+		f.Amounts = []Amount{}
+		rows, err := s.db.QueryContext(ctx,
+			`SELECT kind, amount_ml, notes FROM feeding_amount WHERE event_id = ? ORDER BY kind`, ev.EventID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var (
+				a      Amount
+				amount sql.NullFloat64
+				notes  sql.NullString
+			)
+			if err := rows.Scan(&a.Kind, &amount, &notes); err != nil {
+				rows.Close()
+				return err
+			}
+			a.AmountML = floatPtr(amount)
+			a.Notes = strPtr(notes)
+			f.Amounts = append(f.Amounts, a)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		ev.Feeding = &f
+	case domain.KindDiaper:
+		var d Diaper
+		err := s.db.QueryRowContext(ctx,
+			`SELECT classification FROM diaper WHERE event_id = ?`, ev.EventID).Scan(&d.Classification)
+		if err != nil {
+			return fmt.Errorf("load diaper %s: %w", ev.EventID, err)
+		}
+		ev.Diaper = &d
+	}
+	return nil
+}
+
+// QueryFilter selects events for historical queries.
+type QueryFilter struct {
+	From        time.Time
+	To          time.Time // exclusive
+	Kind        string
+	Limit       int
+	Offset      int
+	IncludeVoid bool
+}
+
+// QueryEvents returns events in chronological order.
+func (s *Store) QueryEvents(ctx context.Context, f QueryFilter) ([]Event, int, error) {
+	if f.Limit <= 0 || f.Limit > 200 {
+		f.Limit = 50
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+	where := []string{"e.occurred_at >= ?", "e.occurred_at < ?"}
+	args := []any{formatTime(f.From), formatTime(f.To)}
+	if f.Kind != "" {
+		where = append(where, "e.kind = ?")
+		args = append(args, f.Kind)
+	}
+	if !f.IncludeVoid {
+		where = append(where, "e.status = 'active'")
+	}
+	clause := strings.Join(where, " AND ")
+
+	var total int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM events e WHERE `+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	q := `SELECT ` + eventColumns + ` FROM events e JOIN parents p ON p.id = e.recorded_by
+		WHERE ` + clause + ` ORDER BY e.occurred_at, e.id LIMIT ? OFFSET ?`
+	rows, err := s.db.QueryContext(ctx, q, append(args, f.Limit, f.Offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	var out []Event
+	for rows.Next() {
+		ev, err := s.scanEvent(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	for i := range out {
+		if err := s.loadDetail(ctx, &out[i]); err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, total, nil
+}
+
+// EventJSON is used for audit snapshots.
+func (e Event) EventJSON() string {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}

@@ -1,0 +1,202 @@
+# Newborn Tracker
+
+A small, boring-on-purpose tracker for one newborn, shared by two parents over
+WhatsApp. An MCP-capable host is the chat surface; this service is the record.
+
+* Go, one binary, ~25 MB RSS idle
+* SQLite (WAL) with versioned SQL migrations
+* MCP server over stdio, launched by Hermes with `docker exec`
+* Docker Compose on an internal network, no published ports
+* Household timezone `Asia/Jakarta` by default
+* Records feeding and diapers, answers daily summaries and history, keeps an audit
+  trail of every correction
+
+It is **not** a medical device and not a decision engine. It reports what was
+recorded, distinguishes "not recorded" from "zero", and refuses to draw conclusions
+about intake.
+
+---
+
+## Quick start
+
+```bash
+git clone <this repo> newborn-tracker && cd newborn-tracker/deploy
+cp .env.example .env
+chmod 600 .env
+
+# 1. secrets + parents
+sed -i "s/replace-with-openssl-rand-hex-32/$(openssl rand -hex 32)/" .env
+$EDITOR .env                     # set NEWBORN_PARENTS with the two WhatsApp JIDs
+
+# 2. build and run
+docker compose up -d --build
+docker compose ps                # tracker should be "healthy"
+
+# 3. create the baby profile once (no WhatsApp needed)
+docker exec newborn-tracker /app/newborn profile init \
+  --name "Alta" \
+  --birth-at "2026-11-18T21:40:00+07:00" \
+  --birth-weight-g 3100 --birth-length-mm 490 --head-circumference-mm 340 \
+  --gestational-age 38w3d --delivery-mode vaginal
+
+# 4. sanity check
+docker exec newborn-tracker /app/newborn profile show
+docker exec newborn-tracker /app/newborn backup --list
+```
+
+Then wire it into Hermes — see **[docs/HERMES.md](docs/HERMES.md)** (MCP server block,
+identity adapter plugin, `/restart`, verification).
+
+---
+
+## How it fits together
+
+```
+WhatsApp ──► Hermes gateway ──► model ──► MCP tool call
+                  │                          │
+                  │ trusted sender, chat,    │ _identity envelope (HMAC)
+                  │ message id (contextvars) │ injected by the newborn_identity plugin
+                  ▼                          ▼
+           pre_tool_call hook ──────► docker exec -i newborn-tracker /app/newborn mcp
+                                              │
+                                              ▼
+                                       SQLite WAL  +  /backup/*.db snapshots
+```
+
+The model never learns the signing secret and never chooses who it is: the plugin
+overwrites identity on every call, and the tracker verifies the signature. A signed
+envelope for a non-parent resolves to `unauthorized_sender`, for reads as well as
+writes.
+
+---
+
+## The six tools
+
+| Tool | Purpose |
+| --- | --- |
+| `record_feeding` | One feeding episode: breastfeeding attempt, bottle, or both |
+| `record_diaper` | One diaper change, with an explicit classification |
+| `get_daily_summary` | Totals + chronological timeline for one local day |
+| `query_events` | Paged historical rows, with `event_id` for corrections |
+| `correct_event` | Amend or void a record; history is preserved |
+| `get_baby_profile` | Profile facts and the authorized parents |
+
+Each tool returns `{"ok": true, "data": …}` or `{"ok": false, "error": {code, message,
+field?, hint?}}`. Codes: `unauthenticated`, `unauthorized_sender`, `invalid_argument`,
+`not_found`, `conflict`, `internal`. There is no SQL surface of any kind.
+
+### Feeding semantics (the part that matters)
+
+* A breastfeeding **duration is not an amount**. Nothing in the service converts
+  minutes to millilitres, and the summary exposes them as separate fields.
+* `transfer_status=effective` requires an explicit `latch_observed` or
+  `swallow_observed` observation; otherwise the call is rejected with a message
+  explaining why. The default is `unknown`.
+* `amount_ml: null` means *given, amount unknown*. `0` means *none taken*. They are
+  stored, counted and reported separately, all the way to the summary.
+* A pure `breastfeeding` record cannot carry bottle amounts — use
+  `breastfeeding_and_bottle`, so a supplement is never hidden inside a breastfeed.
+
+### Daily summary honesty
+
+`get_daily_summary` returns counts plus `data_quality`:
+
+```json
+{
+  "has_records": true,
+  "missing": ["no feeding records for this day", "1 supplement record(s) have no measured amount"],
+  "adequacy_assessment": "not_provided",
+  "note": "Counts describe recorded events only. Zero means nothing was recorded …"
+}
+```
+
+Zero is never presented as evidence of nothing happening, and no field claims the baby
+is adequately fed.
+
+---
+
+## Data model
+
+```
+baby              one profile row (name, birth time, weight, length, head, GA, delivery)
+parents           WhatsApp JID allow-list, roles, active flag
+events            kind, occurred_at, recorded_at, recorded_by, chat, message id,
+                  idempotency_key (UNIQUE), status, revision
+feeding           mode, side, duration, transfer_status, latch/swallow, observations
+feeding_amount    kind, amount_ml (NULL = unknown), notes
+diaper            classification
+event_revisions   full before/after JSON per correction, with reason and author
+audit_log         every mutation with actor, chat and message ids
+```
+
+Rules that the schema enforces rather than documents:
+
+* `events.idempotency_key` is `UNIQUE` → a replayed WhatsApp message cannot create a
+  second event (`sha256(kind|message_id)`).
+* Rows are never deleted: a correction writes `event_revisions` + `audit_log` and bumps
+  `revision`; a void sets `status='void'` (hidden from normal queries, visible with
+  `include_void`).
+
+Migrations are numbered SQL files embedded in the binary
+(`internal/store/migrations/`), applied in transactions and recorded in
+`schema_migrations`.
+
+---
+
+## Development
+
+```bash
+make test          # unit + end-to-end (builds the real binary, speaks MCP over stdio)
+make test-race     # same, with the race detector
+make vet fmt       # go vet + gofmt check
+make build         # ./bin/newborn for the host architecture
+make compose-up    # deploy/docker compose up -d --build
+```
+
+Both Go and Python tests exist:
+
+```bash
+python3 integrations/hermes/newborn_identity/test_plugin.py   # inside the Hermes venv
+```
+
+The Go tests need no container: `go test ./...` builds a temp binary, starts it over
+stdio and drives it with the MCP client, exercising authentication, validation,
+idempotency, corrections and summaries end to end.
+
+## Operations
+
+| Task | Command |
+| --- | --- |
+| Health | `docker exec newborn-tracker /app/newborn healthcheck` |
+| Snapshot now | `scripts/backup.sh` |
+| List snapshots | `scripts/backup.sh --list` |
+| Restore | `scripts/restore.sh newborn-20261122-031000.db` (see [docs/BACKUP.md](docs/BACKUP.md)) |
+| List parents | `docker exec newborn-tracker /app/newborn parents list` |
+| Deactivate a parent | `docker exec newborn-tracker /app/newborn parents deactivate --wa-id 628…@s.whatsapp.net` |
+| Logs | `docker logs --tail 50 newborn-tracker` |
+
+Logs are JSON on stderr, and contain tool names, outcome codes, event kinds and
+identifiers — never notes, observations or amounts.
+
+## Layout
+
+```
+cmd/newborn/                serve | mcp | migrate | backup | verify | healthcheck | parents | profile
+internal/domain/            vocabulary + validation rules (no I/O)
+internal/store/             SQLite: migrations, events, corrections, summaries, audit
+internal/identity/          HMAC envelope signing/verification
+internal/mcpserver/         MCP tools, schemas, auth wrapper, responses
+internal/backup/            VACUUM INTO snapshots, verification, pruning
+internal/httpapi/           loopback health endpoints (no data)
+internal/config/            env parsing with defaults
+deploy/                     Dockerfile, docker-compose.yml, .env.example
+integrations/hermes/        identity adapter plugin + its tests
+docs/                       HERMES.md, BACKUP.md, EXAMPLES.md
+scripts/                    backup.sh, restore.sh
+```
+
+## Deliberate non-goals
+
+Sleep tracking, vaccinations, medication, milestones, photo journal, dashboards,
+analytics, another LLM, Redis, vector stores, microservices, and any medical advice.
+The tracker records; the family and their paediatric team decide.
