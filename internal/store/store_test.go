@@ -161,6 +161,82 @@ func TestDuplicateMessageDoesNotCreateSecondEvent(t *testing.T) {
 	}
 }
 
+// One chat message often reports several events. Keying idempotency on
+// (kind, message id) alone silently dropped the second one.
+func TestTwoDifferentDiapersInOneMessageBothRecorded(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	a := actor(t, st, "628111@s.whatsapp.net", "120@g.us", "group", "MSG-MULTI")
+
+	first := fixedNow.Add(-3 * time.Hour)
+	second := fixedNow.Add(-30 * time.Minute)
+	for _, ev := range []struct {
+		at  time.Time
+		cls domain.DiaperClass
+	}{
+		{first, domain.DiaperMeconium},
+		{second, domain.DiaperWet},
+	} {
+		if _, err := st.RecordDiaper(ctx, store.RecordOptions{
+			Actor: a, OccurredAt: ev.at, OccurredAtExplicit: true, Now: fixedNow,
+		}, domain.DiaperInput{Classification: ev.cls}); err != nil {
+			t.Fatalf("record %s: %v", ev.cls, err)
+		}
+	}
+	_, total, err := st.QueryEvents(ctx, store.QueryFilter{From: fixedNow.Add(-24 * time.Hour), To: fixedNow.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 {
+		t.Fatalf("one message with two diaper events stored %d rows, want 2", total)
+	}
+}
+
+// The dedupe that matters: a retried tool call must not double-record, even when
+// the caller supplied an explicit time.
+func TestRetryWithSameExplicitTimeDedupes(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	a := actor(t, st, "628111@s.whatsapp.net", "dm-1", "dm", "MSG-RETRY")
+	at := fixedNow.Add(-2 * time.Hour)
+
+	first, err := st.RecordDiaper(ctx, store.RecordOptions{Actor: a, OccurredAt: at, OccurredAtExplicit: true, Now: fixedNow},
+		domain.DiaperInput{Classification: domain.DiaperWet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.RecordDiaper(ctx, store.RecordOptions{Actor: a, OccurredAt: at, OccurredAtExplicit: true, Now: fixedNow},
+		domain.DiaperInput{Classification: domain.DiaperWet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Duplicate || second.Event.EventID != first.Event.EventID {
+		t.Fatalf("retry created a second row: %s vs %s", first.Event.EventID, second.Event.EventID)
+	}
+}
+
+// An omitted time must not enter the key: the server clock differs on every
+// attempt, so including it would defeat dedupe for "baru ganti popok".
+func TestRetryWithoutExplicitTimeDedupes(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	a := actor(t, st, "628111@s.whatsapp.net", "dm-1", "dm", "MSG-NOW")
+
+	later := fixedNow.Add(90 * time.Second)
+	if _, err := st.RecordDiaper(ctx, store.RecordOptions{Actor: a, Now: fixedNow},
+		domain.DiaperInput{Classification: domain.DiaperUnknown}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.RecordDiaper(ctx, store.RecordOptions{Actor: a, Now: later},
+		domain.DiaperInput{Classification: domain.DiaperUnknown})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Duplicate {
+		t.Fatal("a retry 90s later created a second row")
+	}
+}
+
 func TestFeedingAndDiaperInSameMessageBothSucceed(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()

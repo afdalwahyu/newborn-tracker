@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -69,19 +70,77 @@ type RecordResult struct {
 type RecordOptions struct {
 	Actor      Actor
 	OccurredAt time.Time
-	Now        time.Time
+	// OccurredAtExplicit is true only when the caller supplied the event time.
+	// It decides whether the time joins the idempotency key (see idempotencyKey).
+	OccurredAtExplicit bool
+	Now                time.Time
 }
 
-// idempotencyKey derives the uniqueness key from the trusted WhatsApp message
-// id. The same inbound message can never create two events of the same kind,
-// while a feeding plus a diaper in one message still both succeed.
-func idempotencyKey(kind domain.Kind, messageID string) string {
+// idempotencyKey derives the uniqueness key for one event from three things: the
+// trusted WhatsApp message id, the kind, and a fingerprint of the clinical content.
+//
+// Why the content is in the key: one chat message often reports several events
+// ("BAB jam 00.30, terus BAK jam 03.10"). Keying on (kind, message id) alone made
+// the second event come back as duplicate:true, which loses data or forces a
+// caller to mint its own message ids (i.e. to forge identity). Including the
+// content means:
+//
+//   - a retried or double-delivered call with identical content returns the
+//     original event (duplicate:true) — the protection this key exists for;
+//   - distinct events reported in one message each get their own row;
+//   - two byte-identical events (same kind, same time, same observations) in one
+//     message still collapse to one, which is the only reading that is not a guess.
+//
+// occurredAt is nil when the parent did not state a time ("baru ganti popok"):
+// the event is stamped with the server clock, and that clock must NOT enter the
+// key, or every retry a few seconds later would look like a new event.
+func idempotencyKey(kind domain.Kind, messageID string, occurredAt *time.Time, fingerprint string) string {
 	messageID = strings.TrimSpace(messageID)
 	if messageID == "" {
 		return "nomsg:" + newID()
 	}
-	sum := sha256.Sum256([]byte(string(kind) + "|" + messageID))
+	parts := []string{string(kind), messageID}
+	if occurredAt != nil {
+		parts = append(parts, formatTime(*occurredAt))
+	}
+	parts = append(parts, fingerprint)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
 	return hex.EncodeToString(sum[:])
+}
+
+// feedingFingerprint renders the clinical content of a feed deterministically.
+// Free-text (observations, notes) is deliberately excluded: it is commentary, and
+// a retry that only rewords a note must still dedupe. Amount order is normalised
+// so the caller's array order cannot change the key.
+func feedingFingerprint(in domain.FeedingInput) string {
+	var b strings.Builder
+	b.WriteString("mode=")
+	b.WriteString(string(in.Mode))
+	if in.BreastSide != nil {
+		b.WriteString(";side=")
+		b.WriteString(string(*in.BreastSide))
+	}
+	if in.DurationMin != nil {
+		fmt.Fprintf(&b, ";dur=%d", *in.DurationMin)
+	}
+	b.WriteString(";transfer=")
+	b.WriteString(string(in.TransferStatus))
+	if in.LatchObserved != nil {
+		fmt.Fprintf(&b, ";latch=%t", *in.LatchObserved)
+	}
+	if in.SwallowObserved != nil {
+		fmt.Fprintf(&b, ";swallow=%t", *in.SwallowObserved)
+	}
+	amounts := append([]domain.AmountInput(nil), in.Amounts...)
+	sort.Slice(amounts, func(i, j int) bool { return amounts[i].Kind < amounts[j].Kind })
+	for _, a := range amounts {
+		if a.AmountML == nil {
+			fmt.Fprintf(&b, ";%s=unknown", a.Kind)
+		} else {
+			fmt.Fprintf(&b, ";%s=%.1f", a.Kind, *a.AmountML)
+		}
+	}
+	return b.String()
 }
 
 // RecordFeeding stores a feeding event.
@@ -104,7 +163,11 @@ func (s *Store) RecordFeeding(ctx context.Context, opt RecordOptions, in domain.
 		return RecordResult{}, err
 	}
 
-	key := idempotencyKey(domain.KindFeeding, opt.Actor.MessageID)
+	var occurredForKey *time.Time
+	if opt.OccurredAtExplicit {
+		occurredForKey = &opt.OccurredAt
+	}
+	key := idempotencyKey(domain.KindFeeding, opt.Actor.MessageID, occurredForKey, feedingFingerprint(in))
 	if existing, ok, err := s.eventByIdempotencyKey(ctx, key); err != nil {
 		return RecordResult{}, err
 	} else if ok {
@@ -209,7 +272,12 @@ func (s *Store) RecordDiaper(ctx context.Context, opt RecordOptions, in domain.D
 		return RecordResult{}, err
 	}
 
-	key := idempotencyKey(domain.KindDiaper, opt.Actor.MessageID)
+	var occurredForKey *time.Time
+	if opt.OccurredAtExplicit {
+		occurredForKey = &opt.OccurredAt
+	}
+	key := idempotencyKey(domain.KindDiaper, opt.Actor.MessageID, occurredForKey,
+		"classification="+string(in.Classification))
 	if existing, ok, err := s.eventByIdempotencyKey(ctx, key); err != nil {
 		return RecordResult{}, err
 	} else if ok {

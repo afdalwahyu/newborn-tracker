@@ -161,16 +161,29 @@ def main() -> int:
             return 1
         check("profile readable by parent", not is_err, json.dumps(body.get("error")))
 
-        is_err, body = client.call("record_feeding", {
+        feed_args = {
             "mode": "breastfeeding", "breast_side": "left", "duration_min": 11,
             "swallow_observed": True, "transfer_status": "effective",
             "_identity": father,
-        })
+        }
+        is_err, body = client.call("record_feeding", feed_args)
         check("father records feeding", not is_err, json.dumps(body.get("error")))
         event_id = body["data"]["event"]["event_id"] if not is_err else None
 
-        is_err, repeat = client.call("record_feeding", {"mode": "breastfeeding", "_identity": father})
-        check("duplicate message deduped", not is_err and repeat["data"]["duplicate"] is True)
+        is_err, repeat = client.call("record_feeding", feed_args)
+        check("identical replay deduped", not is_err and repeat["data"]["duplicate"] is True)
+
+        # One message reporting several events must store several rows.
+        is_err, first = client.call("record_diaper", {
+            "classification": "wet", "occurred_at": "2026-11-20T23:10", "_identity": mother,
+        })
+        is_err2, second = client.call("record_diaper", {
+            "classification": "meconium", "occurred_at": "2026-11-20T20:30", "_identity": mother,
+        })
+        check("two events in one message both stored",
+              not is_err and not is_err2
+              and not first["data"]["duplicate"] and not second["data"]["duplicate"],
+              json.dumps(body.get("error")))
 
         is_err, body = client.call("record_diaper", {"classification": "transitional", "_identity": mother})
         check("mother records diaper", not is_err, json.dumps(body.get("error")))

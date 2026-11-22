@@ -99,7 +99,7 @@ func (s *Server) handleRecordFeeding(ctx context.Context, c *caller, req mcp.Cal
 		return nil, te
 	}
 	res, err := s.store.RecordFeeding(ctx, store.RecordOptions{
-		Actor: c.actor, OccurredAt: occurred, Now: c.now,
+		Actor: c.actor, OccurredAt: occurred, OccurredAtExplicit: explicit(args.OccurredAt), Now: c.now,
 	}, args.toDomain())
 	if err != nil {
 		return nil, toToolError(err)
@@ -129,7 +129,7 @@ func (s *Server) handleRecordDiaper(ctx context.Context, c *caller, req mcp.Call
 		in.Note = *args.Note
 	}
 	res, err := s.store.RecordDiaper(ctx, store.RecordOptions{
-		Actor: c.actor, OccurredAt: occurred, Now: c.now,
+		Actor: c.actor, OccurredAt: occurred, OccurredAtExplicit: explicit(args.OccurredAt), Now: c.now,
 	}, in)
 	if err != nil {
 		return nil, toToolError(err)
@@ -371,6 +371,12 @@ func (s *Server) handleBabyProfile(ctx context.Context, c *caller, req mcp.CallT
 	}
 	out["authorized_parents"] = people
 	return out, nil
+}
+
+// explicit reports whether the caller actually supplied a timestamp, which decides
+// whether it joins the idempotency key (an omitted time must stay retry-stable).
+func explicit(p *string) bool {
+	return p != nil && strings.TrimSpace(*p) != ""
 }
 
 func derefString(p *string) string {
