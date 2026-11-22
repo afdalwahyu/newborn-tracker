@@ -32,9 +32,10 @@ services:
     cap_drop:
       - ALL
     # A Go service with SQLite idles around 25-40 MB; the cap is a guard rail,
-    # not a target.
+    # not a target. No memswap_limit: this host has no swap accounting
+    # ("kernel does not support swap limit capabilities"), so setting one would
+    # only produce a compose warning and cap nothing.
     mem_limit: 128m
-    memswap_limit: 160m
     cpus: 0.50
     volumes:
       - newborn-data:/data
