@@ -163,13 +163,30 @@ ln -sfn /root/newborn-tracker/integrations/hermes/newborn_identity \
 hermes plugins list      # should list newborn_identity as loaded
 ```
 
-### 3.4 Restart
+### 3.4 Load it into the running agent
 
-`config.yaml` sections are parsed at agent init, so the gateway must restart to pick up
-new `mcp_servers` and `plugins` entries. From chat: send `/restart`. As a fallback:
-`systemctl --user restart hermes-gateway`.
+Two different lifetimes:
+
+* **Plugin hooks go live immediately.** Enabling the plugin reports "Gateway
+  reloaded plugins — active in the running gateway now: hooks", so the identity
+  adapter starts enforcing without a new session.
+* **MCP tools bind per session.** `hermes mcp add …` registers the server and prints
+  the two ways to pick it up in an open session: a new session, or `/reload-mcp`.
+  Until then the six `mcp__newborn_tracker__*` tools are absent from the toolset.
+
+Config sections outside `plugins` and `mcp_servers` are parsed at agent init and take
+effect the next time the agent starts. Beginning or ending that process is the
+operator's decision from a shell outside the agent, never something a task does
+mid-run.
 
 ## 4. Verification checklist (run after restart)
+
+Verified on this deployment (2026-11-22):
+
+* `hermes mcp add newborn-tracker …` → `✓ Connected! Found 6 tool(s)`
+* `docker exec newborn-tracker /app/newborn healthcheck` → exit 0, `schema_version 3`
+* Smoke test through `docker exec` on a throwaway container → **13/13** checks
+* Plugin unit tests → **11/11**; `go test ./...` → green, including a real stdio MCP e2e
 
 ```bash
 # 1. Tools are visible to the model
