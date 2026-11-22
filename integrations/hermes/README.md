@@ -18,7 +18,7 @@ PYTHONPATH=/root/.hermes/hermes-agent python3 test_plugin.py
 
 This directory documents how the two sides fit together:
 
-* `../docs/HERMES.md` — Phase 0 findings, the MCP stdio decision, the identity
+* `../../docs/HERMES.md` — Phase 0 findings, the MCP stdio decision, the identity
   protocol, config snippets and the post-restart verification checklist.
 * `mcp-server.yaml` — the `mcp_servers` block that is registered in
   `~/.hermes/config.yaml` (`hermes mcp add` writes it).
