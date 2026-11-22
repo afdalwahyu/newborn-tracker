@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -420,7 +421,10 @@ func TestDailySummaryCountsDiapersAndTimeline(t *testing.T) {
 		if i > 0 {
 			at = noon
 		}
-		if _, err := st.RecordDiaper(ctx, store.RecordOptions{Actor: a, OccurredAt: at, Now: fixedNow},
+		// Distinct message ids: one WhatsApp message must not create two diapers.
+		rec := a
+		rec.MessageID = fmt.Sprintf("MSG-D1-%d", i)
+		if _, err := st.RecordDiaper(ctx, store.RecordOptions{Actor: rec, OccurredAt: at, Now: fixedNow},
 			domain.DiaperInput{Classification: cls}); err != nil {
 			t.Fatal(err)
 		}
@@ -513,8 +517,8 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v != 2 {
-			t.Fatalf("expected schema version 2, got %d", v)
+		if v != 3 {
+			t.Fatalf("expected schema version 3, got %d", v)
 		}
 		st.Close()
 	}
