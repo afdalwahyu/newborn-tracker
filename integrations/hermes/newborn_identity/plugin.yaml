@@ -1,5 +1,0 @@
-name: newborn_identity
-version: 1.0.0
-description: "Injects a signed, trusted WhatsApp caller identity into newborn-tracker MCP tool calls"
-author: Afdal Wahyu
-kind: standalone
