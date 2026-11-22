@@ -75,6 +75,11 @@ func (m *Manager) Run(ctx context.Context) (File, error) {
 		_ = os.Remove(path)
 		return File{}, fmt.Errorf("backup verification failed, snapshot discarded: %w", err)
 	}
+	// Snapshots contain medical records: owner-only, regardless of umask or of the
+	// host directory the bind mount brings.
+	if err := os.Chmod(path, 0o600); err != nil {
+		return File{}, fmt.Errorf("restrict snapshot permissions: %w", err)
+	}
 
 	fi, err := os.Stat(path)
 	if err != nil {

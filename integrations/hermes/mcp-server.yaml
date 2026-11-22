@@ -1,0 +1,9 @@
+# Registered in ~/.hermes/config.yaml by:
+#   hermes mcp add newborn-tracker --command docker \
+#     --args exec -i newborn-tracker /app/newborn mcp
+# Shown here for review and for rebuilding the host.
+mcp_servers:
+  newborn-tracker:
+    command: docker
+    args: ["exec", "-i", "newborn-tracker", "/app/newborn", "mcp"]
+    enabled: true
