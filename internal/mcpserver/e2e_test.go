@@ -264,14 +264,15 @@ func TestFatherAndMotherShareRecordsWithAttribution(t *testing.T) {
 	c := newClient(t)
 
 	father := envelope("628111@s.whatsapp.net", "Afdal", "120@g.us", "group", "MSG-F1")
-	feed := call(t, c, "record_feeding", map[string]any{
+	feedArgs := map[string]any{
 		"mode":             "breastfeeding",
 		"breast_side":      "left",
 		"duration_min":     12,
 		"swallow_observed": true,
 		"transfer_status":  "effective",
 		"_identity":        father,
-	})
+	}
+	feed := call(t, c, "record_feeding", feedArgs)
 	feedData := dataOf(t, feed)
 	if dup, _ := feedData["duplicate"].(bool); dup {
 		t.Fatal("first record flagged duplicate")
@@ -281,10 +282,9 @@ func TestFatherAndMotherShareRecordsWithAttribution(t *testing.T) {
 		t.Fatal("no event id returned")
 	}
 
-	// The same WhatsApp message delivered twice must not create a second record.
-	again := dataOf(t, call(t, c, "record_feeding", map[string]any{
-		"mode": "breastfeeding", "duration_min": 12, "_identity": father,
-	}))
+	// The same WhatsApp message delivered twice — with the same content — must not
+	// create a second record.
+	again := dataOf(t, call(t, c, "record_feeding", feedArgs))
 	if dup, _ := again["duplicate"].(bool); !dup {
 		t.Fatal("replaying the same message created a second feeding")
 	}

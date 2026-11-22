@@ -209,9 +209,13 @@ Rules that matter:
 - amount_ml null = an amount was given but is unknown. Omit amounts entirely when no bottle/spoon feed happened.
 - Report each feeding once, as one call. If the parent reports a feed and a diaper in one message, call record_feeding and record_diaper separately.
 
-The speaker is identified by the signed envelope injected by Hermes; do not pass a sender id. Repeated calls from the same WhatsApp message return the original event with duplicate=true instead of creating a second record.`
+The speaker is identified by the signed envelope injected by Hermes; do not pass a sender id.
 
-	descRecordDiaper = `Record ONE diaper change. classification is required and must be one of wet, meconium, transitional, mixed, unknown. Use "unknown" when a change happened but the parent did not describe the contents — do not guess. Report each change once, one call each.`
+One message may report several events — "BAB jam 00.30, terus BAK jam 03.10" — so call the tool once per event, each with its own occurred_at. Dedupe is per event content: an identical call repeated from the same message returns the original event with duplicate=true, while a different event from the same message is stored as its own row.`
+
+	descRecordDiaper = `Record ONE diaper change. classification is required and must be one of wet, meconium, transitional, mixed, unknown. Use "unknown" when a change happened but the parent did not describe the contents — do not guess.
+
+A message that reports several changes ("BAB jam 00.30, BAK jam 03.10") needs one call per change, each with its own occurred_at. An identical repeated call from the same message returns the original record with duplicate=true instead of adding a second row.`
 
 	descDailySummary = `Daily totals and the chronological timeline for one local calendar day in the household timezone (default Asia/Jakarta).
 
