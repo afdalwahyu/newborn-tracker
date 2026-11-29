@@ -527,6 +527,44 @@ func TestDailySummaryCountsDiapersAndTimeline(t *testing.T) {
 	}
 }
 
+func TestStoolCountsFromNoteWhenClassificationUnknown(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	a := actor(t, st, "628222@s.whatsapp.net", "120@g.us", "group", "MSG-STOOL")
+
+	cases := []struct {
+		msg  string
+		at   time.Time
+		note string
+	}{
+		{"MSG-STOOL-1", time.Date(2026, 11, 22, 4, 30, 0, 0, jakarta), "BAB, warna kuning"},
+		{"MSG-STOOL-2", time.Date(2026, 11, 22, 5, 16, 0, 0, jakarta), "BAB (warna/konsistensi tidak disebut)"},
+		{"MSG-STOOL-3", time.Date(2026, 11, 22, 9, 0, 0, 0, jakarta), "tidak BAB, hanya BAK"},
+		{"MSG-STOOL-4", time.Date(2026, 11, 22, 7, 0, 0, 0, jakarta), "ganti popok"},
+		{"MSG-STOOL-5", time.Date(2026, 11, 22, 8, 0, 0, 0, jakarta), "BAB (-), BAK (+)"},
+	}
+	for _, c := range cases {
+		rec := a
+		rec.MessageID = c.msg
+		if _, err := st.RecordDiaper(ctx, store.RecordOptions{Actor: rec, OccurredAt: c.at, Now: fixedNow},
+			domain.DiaperInput{Classification: domain.DiaperUnknown, Note: c.note}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sum, err := st.DailySummary(ctx, "2026-11-22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two notes describe stool; "tidak BAB", a bare change and "BAB (-)" do not.
+	if sum.Diaper.StoolRecords != 2 || sum.Diaper.StoolFromNote != 2 {
+		t.Fatalf("stool should be 2 (all from note), got %#v", sum.Diaper)
+	}
+	if sum.Diaper.Unknown != 5 {
+		t.Fatalf("classification must stay unknown for all five, got %#v", sum.Diaper)
+	}
+}
+
 func TestUnknownParentIsRejected(t *testing.T) {
 	st := newStore(t)
 	if _, err := st.LookupParent(context.Background(), "628999@s.whatsapp.net"); !errors.Is(err, store.ErrUnknownSender) {

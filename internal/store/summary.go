@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/afdal/newborn-tracker/internal/domain"
@@ -34,14 +35,21 @@ type FeedingSummary struct {
 }
 
 // DiaperSummary is the diaper part of a daily summary.
+//
+// StoolRecords counts every change that involves stool, and it does not require
+// a stool classification: a change left as "unknown" whose note says BAB counts
+// too (the parents' own wording is the observation). StoolFromNote reports how
+// many of those came from the note alone, so the number never silently upgrades
+// a description into a class.
 type DiaperSummary struct {
-	Total        int `json:"total"`
-	Wet          int `json:"wet"`
-	Meconium     int `json:"meconium"`
-	Transitional int `json:"transitional"`
-	Mixed        int `json:"mixed"`
-	Unknown      int `json:"unknown"`
-	StoolRecords int `json:"stool_records"`
+	Total         int `json:"total"`
+	Wet           int `json:"wet"`
+	Meconium      int `json:"meconium"`
+	Transitional  int `json:"transitional"`
+	Mixed         int `json:"mixed"`
+	Unknown       int `json:"unknown"`
+	StoolRecords  int `json:"stool_records"`
+	StoolFromNote int `json:"stool_records_from_note"`
 }
 
 // TimelineEntry is one line of the chronological day view.
@@ -216,7 +224,50 @@ func accumulateDiaper(d *DiaperSummary, ev Event) {
 	}
 	if cls.IsStool() {
 		d.StoolRecords++
+	} else if cls == domain.DiaperUnknown && noteSignalsStool(ev.Note) {
+		// The class is an observation, but an undescribed change ("unknown") is
+		// the only slot for a mature stool, so the parent's own wording still
+		// counts as BAB. The classification itself is left untouched.
+		d.StoolRecords++
+		d.StoolFromNote++
 	}
+}
+
+// stoolWords are the words a parent actually uses for stool. Whole-token only,
+// so "BAK" and words that merely contain these letters never match.
+var stoolWords = map[string]bool{
+	"BAB": true, "PUP": true, "POOP": true, "STOOL": true, "FESES": true, "KOTORAN": true,
+}
+
+// negations immediately before a stool word flip its meaning ("tidak BAB").
+var negations = map[string]bool{
+	"TIDAK": true, "TDK": true, "TAK": true, "BELUM": true, "TANPA": true, "GAK": true, "NO": true,
+}
+
+// noteSignalsStool reports whether the note describes stool. It is a reading of
+// the parent's sentence, not an inference from the baby's age.
+func noteSignalsStool(note *string) bool {
+	if note == nil {
+		return false
+	}
+	upper := strings.ToUpper(*note)
+	// "BAB (-)" is the parents' shorthand for no stool.
+	if strings.Contains(upper, "(-)") {
+		return false
+	}
+	words := strings.FieldsFunc(upper, func(r rune) bool {
+		return (r < 'A' || r > 'Z') && (r < '0' || r > '9')
+	})
+	for i, w := range words {
+		if !stoolWords[w] {
+			continue
+		}
+		if i > 0 && negations[words[i-1]] {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func buildDataQuality(sum Summary) DataQuality {
@@ -292,6 +343,9 @@ func describe(ev Event) string {
 			return "diaper"
 		}
 		out := "diaper " + ev.Diaper.Classification
+		if ev.Diaper.Classification == string(domain.DiaperUnknown) && noteSignalsStool(ev.Note) {
+			out += ", BAB (catatan)"
+		}
 		if ev.Status == "void" {
 			out += " [void]"
 		}
