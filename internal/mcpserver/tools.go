@@ -9,8 +9,8 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/afdal/newborn-tracker/internal/domain"
-	"github.com/afdal/newborn-tracker/internal/store"
+	"github.com/afdalwahyu/baby-tracker/internal/domain"
+	"github.com/afdalwahyu/baby-tracker/internal/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -40,6 +40,26 @@ type diaperArg struct {
 	Classification string  `json:"classification"`
 	OccurredAt     *string `json:"occurred_at"`
 	Note           *string `json:"note"`
+}
+
+type measurementArg struct {
+	WeightG             *int    `json:"weight_g"`
+	LengthMM            *int    `json:"length_mm"`
+	HeadCircumferenceMM *int    `json:"head_circumference_mm"`
+	OccurredAt          *string `json:"occurred_at"`
+	Note                *string `json:"note"`
+}
+
+func (a measurementArg) toDomain() domain.MeasurementInput {
+	in := domain.MeasurementInput{
+		WeightG:             a.WeightG,
+		LengthMM:            a.LengthMM,
+		HeadCircumferenceMM: a.HeadCircumferenceMM,
+	}
+	if a.Note != nil {
+		in.Note = *a.Note
+	}
+	return in
 }
 
 func decodeArgs(req mcp.CallToolRequest, target any) *toolError {
@@ -141,6 +161,32 @@ func (s *Server) handleRecordDiaper(ctx context.Context, c *caller, req mcp.Call
 	}, nil
 }
 
+// ---------------------------------------------------------------------------
+// record_measurement
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleRecordMeasurement(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args measurementArg
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	occurred, te := parseOccurredAt(derefString(args.OccurredAt), s.store.Location(), c.now)
+	if te != nil {
+		return nil, te
+	}
+	res, err := s.store.RecordMeasurement(ctx, store.RecordOptions{
+		Actor: c.actor, OccurredAt: occurred, OccurredAtExplicit: explicit(args.OccurredAt), Now: c.now,
+	}, args.toDomain())
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return map[string]any{
+		"duplicate": res.Duplicate,
+		"event":     res.Event,
+		"message":   confirmation(res),
+	}, nil
+}
+
 func confirmation(res store.RecordResult) string {
 	who := res.Event.RecordedBy.DisplayName
 	at := res.Event.OccurredAt.Format("15:04")
@@ -224,7 +270,7 @@ func (s *Server) handleQueryEvents(ctx context.Context, c *caller, req mcp.CallT
 		kind = ""
 	}
 	if kind != "" && !domain.Kind(kind).Valid() {
-		return nil, &toolError{Code: "invalid_argument", Field: "kind", Message: "kind must be feeding, diaper or all"}
+		return nil, &toolError{Code: "invalid_argument", Field: "kind", Message: "kind must be feeding, diaper, measurement or all"}
 	}
 
 	limit := 50
@@ -277,13 +323,14 @@ func orAll(kind string) string {
 
 func (s *Server) handleCorrectEvent(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
 	var args struct {
-		EventID    string      `json:"event_id"`
-		Reason     string      `json:"reason"`
-		Void       *bool       `json:"void"`
-		OccurredAt *string     `json:"occurred_at"`
-		Feeding    *feedingArg `json:"feeding"`
-		Diaper     *diaperArg  `json:"diaper"`
-		Note       *string     `json:"note"`
+		EventID     string          `json:"event_id"`
+		Reason      string          `json:"reason"`
+		Void        *bool           `json:"void"`
+		OccurredAt  *string         `json:"occurred_at"`
+		Feeding     *feedingArg     `json:"feeding"`
+		Diaper      *diaperArg      `json:"diaper"`
+		Measurement *measurementArg `json:"measurement"`
+		Note        *string         `json:"note"`
 	}
 	if te := decodeArgs(req, &args); te != nil {
 		return nil, te
@@ -310,6 +357,13 @@ func (s *Server) handleCorrectEvent(ctx context.Context, c *caller, req mcp.Call
 		}
 		if args.Diaper.Note != nil && corr.Note == nil {
 			corr.Note = args.Diaper.Note
+		}
+	}
+	if args.Measurement != nil {
+		in := args.Measurement.toDomain()
+		corr.Measurement = &in
+		if args.Measurement.Note != nil && corr.Note == nil {
+			corr.Note = args.Measurement.Note
 		}
 	}
 

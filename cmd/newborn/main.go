@@ -12,23 +12,25 @@ package main
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/afdal/newborn-tracker/internal/backup"
-	"github.com/afdal/newborn-tracker/internal/config"
-	"github.com/afdal/newborn-tracker/internal/domain"
-	"github.com/afdal/newborn-tracker/internal/httpapi"
-	"github.com/afdal/newborn-tracker/internal/logging"
-	"github.com/afdal/newborn-tracker/internal/mcpserver"
-	"github.com/afdal/newborn-tracker/internal/store"
+	"github.com/afdalwahyu/baby-tracker/internal/backup"
+	"github.com/afdalwahyu/baby-tracker/internal/config"
+	"github.com/afdalwahyu/baby-tracker/internal/domain"
+	"github.com/afdalwahyu/baby-tracker/internal/httpapi"
+	"github.com/afdalwahyu/baby-tracker/internal/logging"
+	"github.com/afdalwahyu/baby-tracker/internal/mcpserver"
+	"github.com/afdalwahyu/baby-tracker/internal/store"
 )
 
 // Version is the service version, overridden at build time with -X.
@@ -49,6 +51,8 @@ func main() {
 		err = runMigrate(os.Args[2:])
 	case "backup":
 		err = runBackup(os.Args[2:])
+	case "export":
+		err = runExport(os.Args[2:])
 	case "healthcheck":
 		err = runHealthcheck(os.Args[2:])
 	case "verify":
@@ -83,6 +87,7 @@ commands:
   mcp                       serve MCP over stdio (invoked by the Hermes gateway)
   migrate                   apply pending database migrations
   backup [--list]           create one verified snapshot, or list snapshots
+  export --format json|csv  export the baby profile and events (read-only)
   healthcheck               exit 0 when the database answers
   verify --path <file>      integrity-check a snapshot before restoring it
   parents list|add|deactivate   manage authorized parents
@@ -316,6 +321,179 @@ func runBackup(args []string) error {
 	}
 	fmt.Printf("snapshot written and verified: %s (%d bytes)\n", f.Path, f.Size)
 	return nil
+}
+
+func runExport(args []string) error {
+	fs := flag.NewFlagSet("export", flag.ContinueOnError)
+	format := fs.String("format", "json", "json or csv")
+	fromDate := fs.String("from", "", "first local day to include, YYYY-MM-DD")
+	toDate := fs.String("to", "", "last local day to include, YYYY-MM-DD (default today)")
+	outPath := fs.String("out", "", "write to this file instead of stdout")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	switch *format {
+	case "json", "csv":
+	default:
+		return fmt.Errorf("--format must be json or csv (got %q)", *format)
+	}
+	cfg, err := mustConfig()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	// Read-only intent: open without seeding parents, so export never mutates
+	// the allow-list even when NEWBORN_PARENTS is set in the environment.
+	st, err := store.Open(ctx, cfg.DBPath, store.Options{
+		Location:        cfg.Location,
+		MaxBackfill:     cfg.MaxBackfill,
+		FutureTolerance: cfg.FutureTolerance,
+	})
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	loc := cfg.Location
+	now := time.Now().In(loc)
+	to := *toDate
+	if to == "" {
+		to = now.Format("2006-01-02")
+	}
+	toDay, err := time.ParseInLocation("2006-01-02", to, loc)
+	if err != nil {
+		return fmt.Errorf("--to must be YYYY-MM-DD: %w", err)
+	}
+	from := *fromDate
+	if from == "" {
+		from = "2000-01-01"
+	}
+	fromDay, err := time.ParseInLocation("2006-01-02", from, loc)
+	if err != nil {
+		return fmt.Errorf("--from must be YYYY-MM-DD: %w", err)
+	}
+	if toDay.Before(fromDay) {
+		return fmt.Errorf("--to must not be before --from")
+	}
+
+	const pageSize = 200
+	var events []store.Event
+	for offset := 0; ; {
+		page, total, err := st.QueryEvents(ctx, store.QueryFilter{
+			From:  fromDay.UTC(),
+			To:    toDay.AddDate(0, 0, 1).UTC(),
+			Limit: pageSize, Offset: offset, IncludeVoid: true,
+		})
+		if err != nil {
+			return err
+		}
+		events = append(events, page...)
+		offset += len(page)
+		if len(page) == 0 || offset >= total {
+			break
+		}
+	}
+
+	var buf []byte
+	if *format == "json" {
+		baby, err := st.GetBaby(ctx)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		type exportDoc struct {
+			ExportedAt time.Time     `json:"exported_at"`
+			Timezone   string        `json:"timezone"`
+			From       string        `json:"from"`
+			To         string        `json:"to"`
+			Profile    *store.Baby   `json:"profile"`
+			EventCount int           `json:"event_count"`
+			Events     []store.Event `json:"events"`
+		}
+		doc := exportDoc{
+			ExportedAt: now, Timezone: loc.String(), From: from, To: to,
+			EventCount: len(events), Events: events,
+		}
+		if !errors.Is(err, store.ErrNotFound) && baby.Name != "" {
+			doc.Profile = &baby
+		}
+		buf, err = json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return err
+		}
+		buf = append(buf, '\n')
+	} else {
+		var sb strings.Builder
+		cw := csv.NewWriter(&sb)
+		header := []string{"event_id", "kind", "occurred_at", "recorded_at", "recorded_by", "status", "revision", "note",
+			"feeding_mode", "breast_side", "breast_duration_min", "transfer_status", "amounts",
+			"diaper_classification", "weight_g", "length_mm", "head_circumference_mm"}
+		if err := cw.Write(header); err != nil {
+			return err
+		}
+		for _, ev := range events {
+			row := make([]string, len(header))
+			row[0], row[1] = ev.EventID, ev.Kind
+			row[2] = ev.OccurredAt.In(loc).Format(time.RFC3339)
+			row[3] = ev.RecordedAt.In(loc).Format(time.RFC3339)
+			row[4] = ev.RecordedBy.DisplayName
+			row[5] = ev.Status
+			row[6] = strconv.Itoa(ev.Revision)
+			if ev.Note != nil {
+				row[7] = *ev.Note
+			}
+			if ev.Feeding != nil {
+				row[8] = ev.Feeding.Mode
+				if ev.Feeding.BreastSide != nil {
+					row[9] = *ev.Feeding.BreastSide
+				}
+				if ev.Feeding.DurationMin != nil {
+					row[10] = strconv.Itoa(*ev.Feeding.DurationMin)
+				}
+				row[11] = ev.Feeding.TransferStatus
+				var parts []string
+				for _, a := range ev.Feeding.Amounts {
+					if a.AmountML == nil {
+						parts = append(parts, a.Kind+"=?")
+					} else {
+						parts = append(parts, fmt.Sprintf("%s=%.1fml", a.Kind, *a.AmountML))
+					}
+				}
+				row[12] = strings.Join(parts, " | ")
+			}
+			if ev.Diaper != nil {
+				row[13] = ev.Diaper.Classification
+			}
+			if ev.Measurement != nil {
+				if ev.Measurement.WeightG != nil {
+					row[14] = strconv.Itoa(*ev.Measurement.WeightG)
+				}
+				if ev.Measurement.LengthMM != nil {
+					row[15] = strconv.Itoa(*ev.Measurement.LengthMM)
+				}
+				if ev.Measurement.HeadCircumferenceMM != nil {
+					row[16] = strconv.Itoa(*ev.Measurement.HeadCircumferenceMM)
+				}
+			}
+			if err := cw.Write(row); err != nil {
+				return err
+			}
+		}
+		cw.Flush()
+		if err := cw.Error(); err != nil {
+			return err
+		}
+		buf = []byte(sb.String())
+	}
+
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, buf, 0o600); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "exported %d event(s) to %s\n", len(events), *outPath)
+		return nil
+	}
+	_, err = os.Stdout.Write(buf)
+	return err
 }
 
 func runHealthcheck(args []string) error {

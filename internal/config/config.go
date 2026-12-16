@@ -16,6 +16,12 @@ const (
 	// DefaultTZ is the household timezone. Every local-day boundary and every
 	// human-facing timestamp uses it unless NEWBORN_TZ overrides.
 	DefaultTZ = "Asia/Jakarta"
+
+	// AuthModeSigned requires an HMAC-signed caller envelope on every tool call.
+	AuthModeSigned = "signed"
+	// AuthModeLocal treats the stdio process as the trust boundary: no envelope,
+	// and the configured local actor (or the first parent) is the caller.
+	AuthModeLocal = "local"
 )
 
 // ParentSeed is an authorized parent, seeded from the environment.
@@ -34,6 +40,8 @@ type Config struct {
 	DBPath          string
 	Location        *time.Location
 	TZName          string
+	AuthMode        string
+	LocalActor      string
 	IdentitySecret  string
 	IdentityMaxSkew time.Duration
 	FutureTolerance time.Duration
@@ -52,6 +60,8 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		DBPath:          env("NEWBORN_DB_PATH", "/data/newborn.db"),
 		TZName:          env("NEWBORN_TZ", DefaultTZ),
+		AuthMode:        strings.ToLower(env("NEWBORN_AUTH_MODE", AuthModeSigned)),
+		LocalActor:      strings.TrimSpace(os.Getenv("NEWBORN_LOCAL_ACTOR")),
 		IdentitySecret:  os.Getenv("NEWBORN_IDENTITY_SECRET"),
 		BackupDir:       env("NEWBORN_BACKUP_DIR", "/backup"),
 		HTTPAddr:        env("NEWBORN_HTTP_ADDR", "127.0.0.1:8899"),
@@ -137,11 +147,30 @@ func parseParents(raw string) ([]ParentSeed, error) {
 
 // ValidateForMCP enforces the requirements of the MCP transport.
 func (c *Config) ValidateForMCP() error {
-	if len(c.IdentitySecret) < 16 {
-		return fmt.Errorf("NEWBORN_IDENTITY_SECRET must be set (>=16 chars) for MCP mode: " +
-			"it signs the caller identity injected by the Hermes adapter")
+	switch c.AuthMode {
+	case AuthModeLocal:
+		if len(c.Parents) == 0 {
+			return fmt.Errorf("NEWBORN_AUTH_MODE=local needs at least one parent in NEWBORN_PARENTS " +
+				"(the local actor is the configured parent, or the first one)")
+		}
+		if c.LocalActor != "" {
+			for _, p := range c.Parents {
+				if p.WaID == c.LocalActor {
+					return nil
+				}
+			}
+			return fmt.Errorf("NEWBORN_LOCAL_ACTOR=%q is not a wa_id in NEWBORN_PARENTS", c.LocalActor)
+		}
+		return nil
+	case AuthModeSigned:
+		if len(c.IdentitySecret) < 16 {
+			return fmt.Errorf("NEWBORN_IDENTITY_SECRET must be set (>=16 chars) for MCP mode: " +
+				"it signs the caller identity injected by the identity adapter (or set NEWBORN_AUTH_MODE=local for a single trusted stdio user)")
+		}
+		return nil
+	default:
+		return fmt.Errorf("NEWBORN_AUTH_MODE must be signed or local (got %q)", c.AuthMode)
 	}
-	return nil
 }
 
 func env(key, def string) string {

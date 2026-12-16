@@ -141,3 +141,18 @@ func TestValidateBabyBounds(t *testing.T) {
 		t.Fatal("expected error for implausible gestational age")
 	}
 }
+
+func TestValidateMeasurement(t *testing.T) {
+	if err := ValidateMeasurement(MeasurementInput{}); err == nil {
+		t.Fatal("expected error for an empty measurement")
+	}
+	if err := ValidateMeasurement(MeasurementInput{WeightG: ptr(0)}); err == nil {
+		t.Fatal("expected error for zero weight")
+	}
+	if err := ValidateMeasurement(MeasurementInput{WeightG: ptr(4320), LengthMM: ptr(540)}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := ValidateMeasurement(MeasurementInput{HeadCircumferenceMM: ptr(2000)}); err == nil {
+		t.Fatal("expected error for implausible head circumference")
+	}
+}
