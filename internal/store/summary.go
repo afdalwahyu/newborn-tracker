@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/afdal/newborn-tracker/internal/domain"
+	"github.com/afdalwahyu/baby-tracker/internal/domain"
 )
 
 // AmountTotal aggregates one supplementation kind. KnownTotalML is nil when no
@@ -350,6 +350,34 @@ func describe(ev Event) string {
 			out += " [void]"
 		}
 		return out
+	case domain.KindMeasurement:
+		if ev.Measurement == nil {
+			return "measurement"
+		}
+		m := ev.Measurement
+		parts := "measurement"
+		first := true
+		add := func(s string) {
+			if first {
+				parts += " " + s
+				first = false
+			} else {
+				parts += ", " + s
+			}
+		}
+		if m.WeightG != nil {
+			add(fmt.Sprintf("weight %dg", *m.WeightG))
+		}
+		if m.LengthMM != nil {
+			add(fmt.Sprintf("length %dmm", *m.LengthMM))
+		}
+		if m.HeadCircumferenceMM != nil {
+			add(fmt.Sprintf("head %dmm", *m.HeadCircumferenceMM))
+		}
+		if ev.Status == "void" {
+			parts += " [void]"
+		}
+		return parts
 	}
 	return ev.Kind
 }

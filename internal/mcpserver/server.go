@@ -18,10 +18,10 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/afdal/newborn-tracker/internal/config"
-	"github.com/afdal/newborn-tracker/internal/domain"
-	"github.com/afdal/newborn-tracker/internal/identity"
-	"github.com/afdal/newborn-tracker/internal/store"
+	"github.com/afdalwahyu/baby-tracker/internal/config"
+	"github.com/afdalwahyu/baby-tracker/internal/domain"
+	"github.com/afdalwahyu/baby-tracker/internal/identity"
+	"github.com/afdalwahyu/baby-tracker/internal/store"
 )
 
 // Version is the MCP implementation version reported to clients.
@@ -44,7 +44,7 @@ type Options struct {
 	Logf   func(format string, args ...any)
 }
 
-// New builds the MCP server with all six tools registered.
+// New builds the MCP server with all seven tools registered.
 func New(opt Options) *Server {
 	if opt.Now == nil {
 		opt.Now = time.Now
@@ -60,8 +60,8 @@ func New(opt Options) *Server {
 		server.WithToolCapabilities(true),
 		server.WithRecovery(),
 		server.WithInstructions(
-			"Newborn tracking for one baby shared by two parents. Use record_feeding and "+
-				"record_diaper to store what a parent reports, get_daily_summary and query_events to read "+
+			"Newborn tracking for one baby shared by two parents. Use record_feeding, "+
+				"record_diaper and record_measurement to store what a parent reports, get_daily_summary and query_events to read "+
 				"records back, correct_event to amend a record with an audit trail, and get_baby_profile for "+
 				"profile facts. Never invent clinical thresholds or judge feeding adequacy: record and report, "+
 				"and refer questions about intake or output to the family's paediatric team."),
@@ -69,6 +69,7 @@ func New(opt Options) *Server {
 
 	s.mcp.AddTool(s.tool("record_feeding", descRecordFeeding, recordFeedingSchema), s.handler("record_feeding", s.handleRecordFeeding))
 	s.mcp.AddTool(s.tool("record_diaper", descRecordDiaper, recordDiaperSchema), s.handler("record_diaper", s.handleRecordDiaper))
+	s.mcp.AddTool(s.tool("record_measurement", descRecordMeasurement, recordMeasurementSchema), s.handler("record_measurement", s.handleRecordMeasurement))
 	s.mcp.AddTool(s.tool("get_daily_summary", descDailySummary, getDailySummarySchema), s.handler("get_daily_summary", s.handleDailySummary))
 	s.mcp.AddTool(s.tool("query_events", descQueryEvents, queryEventsSchema), s.handler("query_events", s.handleQueryEvents))
 	s.mcp.AddTool(s.tool("correct_event", descCorrectEvent, correctEventSchema), s.handler("correct_event", s.handleCorrectEvent))
@@ -112,6 +113,9 @@ type caller struct {
 // — including reads — passes through here, so an unknown sender in a family group
 // gets no data at all.
 func (s *Server) authenticate(ctx context.Context, req mcp.CallToolRequest) (*caller, *toolError) {
+	if s.cfg.AuthMode == config.AuthModeLocal {
+		return s.localCaller(ctx)
+	}
 	args := req.GetArguments()
 	raw, has := args["_identity"]
 	if !has || raw == nil {
@@ -166,6 +170,35 @@ func (s *Server) authenticate(ctx context.Context, req mcp.CallToolRequest) (*ca
 		},
 		envelope: env,
 		now:      now,
+	}, nil
+}
+
+// localCaller resolves the single trusted local operator (NEWBORN_AUTH_MODE=local).
+// The stdio process is the trust boundary: no envelope is checked, the actor is
+// the configured parent (or the first one), and there is no message id so the
+// idempotency key is per-call rather than per-message.
+func (s *Server) localCaller(ctx context.Context) (*caller, *toolError) {
+	waID := s.cfg.LocalActor
+	if waID == "" {
+		if len(s.cfg.Parents) == 0 {
+			return nil, errUnauthenticated("NEWBORN_AUTH_MODE=local has no parent in NEWBORN_PARENTS")
+		}
+		waID = s.cfg.Parents[0].WaID
+	}
+	parent, err := s.store.LookupParent(ctx, waID)
+	if err != nil {
+		if errors.Is(err, store.ErrUnknownSender) || errors.Is(err, store.ErrInactive) {
+			return nil, &toolError{Code: "unauthorized_sender", Message: err.Error()}
+		}
+		return nil, errInternal(err)
+	}
+	return &caller{
+		actor: store.Actor{
+			Parent:   parent,
+			ChatID:   "stdio",
+			ChatType: "local",
+		},
+		now: s.now(),
 	}, nil
 }
 

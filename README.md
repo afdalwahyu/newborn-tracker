@@ -5,34 +5,47 @@ WhatsApp. Eudaemon (Hermes) is the chat surface; this service is the record.
 
 * Go, one binary, ~25 MB RSS idle
 * SQLite (WAL) with versioned SQL migrations
-* MCP server over stdio, launched by Hermes with `docker exec`
+* MCP server over stdio — launched by an agent (the Hermes adapter is included) or
+  by any MCP client with `NEWBORN_AUTH_MODE=local`
 * Docker Compose on an internal network, no published ports
 * Household timezone `Asia/Jakarta` by default
-* Records feeding and diapers, answers daily summaries and history, keeps an audit
-  trail of every correction
+* Records feeding, diapers and growth measurements; answers daily summaries and
+  history; exports CSV/JSON; keeps an audit trail of every correction
 
 It is **not** a medical device and not a decision engine. It reports what was
 recorded, distinguishes "not recorded" from "zero", and refuses to draw conclusions
 about intake.
 
+Who it is for: a developer who wants a shared baby log on a small server and is
+happy to wire an MCP client to it. Who it is not for: anyone looking for a hosted
+app, a baby-tracker UI, or medical guidance.
+
 ---
 
 ## Quick start
+
+Pick an auth mode first:
+
+* **`local`** — one trusted user on stdio. Any MCP client (Claude Desktop, Cursor,
+  a script) can call the tools; no plugin or secret needed. Set
+  `NEWBORN_AUTH_MODE=local` and one or more parents in `NEWBORN_PARENTS`.
+* **`signed`** (default) — every call carries an HMAC-signed `_identity` injected
+  by an adapter from the trusted chat session. Use this when several people reach
+  the model, e.g. a family WhatsApp group. See `integrations/hermes/`.
 
 ```bash
 git clone <this repo> newborn-tracker && cd newborn-tracker/deploy
 cp .env.example .env
 chmod 600 .env
 
-# 1. secrets + parents
-sed -i "s/replace-with-openssl-rand-hex-32/$(openssl rand -hex 32)/" .env
-$EDITOR .env                     # set NEWBORN_PARENTS with the two WhatsApp JIDs
+# 1. parents (+ secret only in signed mode)
+$EDITOR .env                     # NEWBORN_AUTH_MODE, NEWBORN_PARENTS, NEWBORN_IDENTITY_SECRET
 
 # 2. build and run
 docker compose up -d --build
 docker compose ps                # tracker should be "healthy"
 
-# 3. create the baby profile once (no WhatsApp needed)
+# 3. create the baby profile once (no chat needed)
 docker exec newborn-tracker /app/newborn profile init \
   --name "Alta" \
   --birth-at "2026-11-18T21:40:00+07:00" \
@@ -42,10 +55,23 @@ docker exec newborn-tracker /app/newborn profile init \
 # 4. sanity check
 docker exec newborn-tracker /app/newborn profile show
 docker exec newborn-tracker /app/newborn backup --list
+docker exec newborn-tracker /app/newborn export --format json | head
 ```
 
-Then wire it into Hermes — see **[docs/HERMES.md](docs/HERMES.md)** (MCP server block,
-identity adapter plugin, `/restart`, verification).
+Then connect an MCP client (the container's own `.env` is what the process reads):
+
+```json
+{
+  "mcpServers": {
+    "newborn-tracker": {
+      "command": "docker",
+      "args": ["exec", "-i", "newborn-tracker", "/app/newborn", "mcp"]
+    }
+  }
+}
+```
+
+Wire it into Hermes as in **[docs/HERMES.md](docs/HERMES.md)** for the signed adapter.
 
 ---
 
@@ -70,16 +96,31 @@ writes.
 
 ---
 
-## The six tools
+## The seven tools
 
 | Tool | Purpose |
 | --- | --- |
 | `record_feeding` | One feeding episode: breastfeeding attempt, bottle, or both |
 | `record_diaper` | One diaper change, with an explicit classification |
+| `record_measurement` | One growth measurement: weight, length, head circumference (each optional) |
 | `get_daily_summary` | Totals + chronological timeline for one local day |
 | `query_events` | Paged historical rows, with `event_id` for corrections |
 | `correct_event` | Amend or void a record; history is preserved |
 | `get_baby_profile` | Profile facts and the authorized parents |
+
+### Measurement semantics
+
+`record_measurement` takes `weight_g`, `length_mm`, `head_circumference_mm`
+(independently optional, at least one required) and the date it was measured.
+An omitted field is stored NULL — "not measured at this visit" — never 0 and
+never carried forward from an earlier visit. The numbers are recorded, not judged:
+no percentiles, no growth assessment.
+
+### Export
+
+`newborn export --format json|csv [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--out FILE]`
+writes the profile and every event (including corrected revisions and voids) for
+a date range; `--format csv` gives one row per event with local timestamps.
 
 Each tool returns `{"ok": true, "data": …}` or `{"ok": false, "error": {code, message,
 field?, hint?}}`. Codes: `unauthenticated`, `unauthorized_sender`, `invalid_argument`,
@@ -125,6 +166,7 @@ events            kind, occurred_at, recorded_at, recorded_by, chat, message id,
 feeding           mode, side, duration, transfer_status, latch/swallow, observations
 feeding_amount    kind, amount_ml (NULL = unknown), notes
 diaper            classification
+measurement       weight_g, length_mm, head_circumference_mm (each NULL = not measured)
 event_revisions   full before/after JSON per correction, with reason and author
 audit_log         every mutation with actor, chat and message ids
 ```
@@ -185,7 +227,7 @@ identifiers — never notes, observations or amounts.
 ## Layout
 
 ```
-cmd/newborn/                serve | mcp | migrate | backup | verify | healthcheck | parents | profile
+cmd/newborn/                serve | mcp | migrate | backup | export | verify | healthcheck | parents | profile
 internal/domain/            vocabulary + validation rules (no I/O)
 internal/store/             SQLite: migrations, events, corrections, summaries, audit
 internal/identity/          HMAC envelope signing/verification
@@ -204,3 +246,7 @@ scripts/                    backup.sh, restore.sh
 Sleep tracking, vaccinations, medication, milestones, photo journal, dashboards,
 analytics, another LLM, Redis, vector stores, microservices, and any medical advice.
 The tracker records; the family and their paediatric team decide.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

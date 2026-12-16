@@ -172,7 +172,7 @@ Two different lifetimes:
   adapter starts enforcing without a new session.
 * **MCP tools bind per session.** `hermes mcp add …` registers the server and prints
   the two ways to pick it up in an open session: a new session, or `/reload-mcp`.
-  Until then the six `mcp__newborn_tracker__*` tools are absent from the toolset.
+  Until then the seven `mcp__newborn_tracker__*` tools are absent from the toolset.
 
 Config sections outside `plugins` and `mcp_servers` are parsed at agent init and take
 effect the next time the agent starts. Beginning or ending that process is the
