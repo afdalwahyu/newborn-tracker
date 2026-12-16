@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/afdal/newborn-tracker/internal/domain"
-	"github.com/afdal/newborn-tracker/internal/store"
+	"github.com/afdalwahyu/baby-tracker/internal/domain"
+	"github.com/afdalwahyu/baby-tracker/internal/store"
 )
 
 var jakarta = mustLoad("Asia/Jakarta")
@@ -631,8 +631,8 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v != 3 {
-			t.Fatalf("expected schema version 3, got %d", v)
+		if v != 4 {
+			t.Fatalf("expected schema version 4, got %d", v)
 		}
 		st.Close()
 	}

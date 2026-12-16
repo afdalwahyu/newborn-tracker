@@ -15,11 +15,14 @@ import (
 type Kind string
 
 const (
-	KindFeeding Kind = "feeding"
-	KindDiaper  Kind = "diaper"
+	KindFeeding     Kind = "feeding"
+	KindDiaper      Kind = "diaper"
+	KindMeasurement Kind = "measurement"
 )
 
-func (k Kind) Valid() bool { return k == KindFeeding || k == KindDiaper }
+func (k Kind) Valid() bool {
+	return k == KindFeeding || k == KindDiaper || k == KindMeasurement
+}
 
 // FeedingMode describes how the feed was delivered.
 type FeedingMode string
@@ -147,6 +150,37 @@ func (d DeliveryMode) Valid() bool {
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
+
+// MeasurementInput is one growth measurement (a visit or a home weighing).
+// Each field is independently optional: NULL means "not measured", never zero
+// and never a value carried over from an earlier visit. At least one is required.
+type MeasurementInput struct {
+	WeightG             *int
+	LengthMM            *int
+	HeadCircumferenceMM *int
+	Note                string
+}
+
+// ValidateMeasurement rejects empty records, non-positive values and values
+// outside a generous human range (the bounds are sanity limits, not growth
+// percentiles — this tracker never judges whether a measurement is normal).
+func ValidateMeasurement(in MeasurementInput) error {
+	if in.WeightG == nil && in.LengthMM == nil && in.HeadCircumferenceMM == nil {
+		return verr("weight_g", "required",
+			"a measurement needs at least one of weight_g, length_mm or head_circumference_mm")
+	}
+	if in.WeightG != nil && (*in.WeightG < 300 || *in.WeightG > 30000) {
+		return verr("weight_g", "out_of_range", "weight_g must be between 300 and 30000 grams")
+	}
+	if in.LengthMM != nil && (*in.LengthMM < 150 || *in.LengthMM > 1500) {
+		return verr("length_mm", "out_of_range", "length_mm must be between 150 and 1500 millimetres")
+	}
+	if in.HeadCircumferenceMM != nil && (*in.HeadCircumferenceMM < 150 || *in.HeadCircumferenceMM > 700) {
+		return verr("head_circumference_mm", "out_of_range",
+			"head_circumference_mm must be between 150 and 700 millimetres")
+	}
+	return nil
+}
 
 // ValidationError is a field-scoped input error. MCP responses surface Code and
 // Field so a caller can correct the call instead of guessing.

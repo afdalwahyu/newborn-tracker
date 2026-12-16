@@ -18,7 +18,7 @@ import (
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/afdal/newborn-tracker/internal/identity"
+	"github.com/afdalwahyu/baby-tracker/internal/identity"
 )
 
 const testSecret = "e2e-secret-0123456789abcdef"
@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 	dbDir = dir
 	binaryPath = filepath.Join(dir, "newborn")
 
-	build := exec.Command("go", "build", "-o", binaryPath, "github.com/afdal/newborn-tracker/cmd/newborn")
+	build := exec.Command("go", "build", "-o", binaryPath, "github.com/afdalwahyu/baby-tracker/cmd/newborn")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build failed: %v\n%s\n", err, out)
@@ -70,7 +70,12 @@ func serverEnv(t *testing.T) []string {
 
 func newClient(t *testing.T) *client.Client {
 	t.Helper()
-	c, err := client.NewStdioMCPClient(binaryPath, serverEnv(t), "mcp")
+	return newClientWithEnv(t, serverEnv(t))
+}
+
+func newClientWithEnv(t *testing.T, env []string) *client.Client {
+	t.Helper()
+	c, err := client.NewStdioMCPClient(binaryPath, env, "mcp")
 	if err != nil {
 		t.Fatalf("start client: %v", err)
 	}
@@ -95,6 +100,11 @@ func newClient(t *testing.T) *client.Client {
 // seedProfile creates the baby profile the way an operator would, once.
 func seedProfile(t *testing.T) {
 	t.Helper()
+	seedProfileWithEnv(t, serverEnv(t))
+}
+
+func seedProfileWithEnv(t *testing.T, env []string) {
+	t.Helper()
 	cmd := exec.Command(binaryPath, "profile", "init",
 		"--name", "Alta",
 		"--birth-at", "2026-11-18T21:40:00+07:00",
@@ -103,7 +113,7 @@ func seedProfile(t *testing.T) {
 		"--head-circumference-mm", "340",
 		"--gestational-age", "38w3d",
 		"--delivery-mode", "vaginal")
-	cmd.Env = serverEnv(t)
+	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("profile init: %v\n%s", err, out)
 	}
@@ -186,7 +196,7 @@ func TestToolsAreListedWithDescriptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	want := []string{"record_feeding", "record_diaper", "get_daily_summary", "query_events", "correct_event", "get_baby_profile"}
+	want := []string{"record_feeding", "record_diaper", "record_measurement", "get_daily_summary", "query_events", "correct_event", "get_baby_profile"}
 	got := map[string]bool{}
 	for _, tool := range list.Tools {
 		got[tool.Name] = true
@@ -458,6 +468,91 @@ func TestBabyProfileIsShared(t *testing.T) {
 		if len(parents) != 2 {
 			t.Fatalf("expected 2 authorized parents, got %d", len(parents))
 		}
+	}
+}
+
+func TestMeasurementRecordedAndCorrected(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	who := envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-M1")
+
+	created := dataOf(t, call(t, c, "record_measurement", map[string]any{
+		"weight_g":    4320,
+		"length_mm":   540,
+		"occurred_at": "2026-11-21T10:00",
+		"note":        "kontrol 1 bulan",
+		"_identity":   who,
+	}))
+	ev := created["event"].(map[string]any)
+	m := ev["measurement"].(map[string]any)
+	if ev["kind"] != "measurement" || m["weight_g"].(float64) != 4320 || m["length_mm"].(float64) != 540 {
+		t.Fatalf("measurement not stored: %#v", ev)
+	}
+	if m["head_circumference_mm"] != nil {
+		t.Fatalf("unmeasured field must stay null, got %#v", m["head_circumference_mm"])
+	}
+	eventID := ev["event_id"].(string)
+
+	// Omitting every measurement is rejected.
+	res := call(t, c, "record_measurement", map[string]any{"note": "nothing measured", "_identity": who})
+	if code := errorOf(t, res)["code"]; code != "invalid_argument" {
+		t.Fatalf("expected invalid_argument, got %v", code)
+	}
+
+	// Correcting the weight keeps history and leaves length untouched.
+	corr := dataOf(t, call(t, c, "correct_event", map[string]any{
+		"event_id":    eventID,
+		"reason":      "timbangan salah baca",
+		"measurement": map[string]any{"weight_g": 4325, "length_mm": 540},
+		"_identity":   envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-M2"),
+	}))
+	rev := corr["event"].(map[string]any)
+	if rev["revision"].(float64) != 2 {
+		t.Fatalf("expected revision 2, got %v", rev["revision"])
+	}
+	if rev["measurement"].(map[string]any)["weight_g"].(float64) != 4325 {
+		t.Fatalf("weight not corrected: %#v", rev["measurement"])
+	}
+
+	out := dataOf(t, call(t, c, "query_events", map[string]any{
+		"from_date": "2026-11-21", "to_date": "2026-11-21", "kind": "measurement", "_identity": who,
+	}))
+	if len(out["events"].([]any)) != 1 {
+		t.Fatalf("expected 1 measurement event, got %v", out["events"])
+	}
+}
+
+func TestLocalAuthModeNeedsNoEnvelope(t *testing.T) {
+	env := serverEnv(t)
+	filtered := env[:0]
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "NEWBORN_IDENTITY_SECRET=") || strings.HasPrefix(kv, "NEWBORN_AUTH_MODE=") {
+			continue
+		}
+		filtered = append(filtered, kv)
+	}
+	env = append(filtered, "NEWBORN_AUTH_MODE=local")
+
+	seedProfileWithEnv(t, env)
+	c := newClientWithEnv(t, env)
+
+	// No _identity at all: local mode resolves the first parent.
+	dataOf(t, call(t, c, "record_diaper", map[string]any{"classification": "wet"}))
+
+	out := dataOf(t, call(t, c, "get_baby_profile", map[string]any{}))
+	if out["profile"].(map[string]any)["name"] != "Alta" {
+		t.Fatalf("profile missing in local mode: %#v", out["profile"])
+	}
+	sum := dataOf(t, call(t, c, "get_daily_summary", map[string]any{}))
+	if sum["diaper"].(map[string]any)["wet"].(float64) != 1 {
+		t.Fatalf("expected 1 wet diaper today, got %#v", sum["diaper"])
+	}
+	events := dataOf(t, call(t, c, "query_events", map[string]any{}))["events"].([]any)
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	if events[0].(map[string]any)["recorded_by"].(map[string]any)["display_name"] != "Afdal" {
+		t.Fatalf("local actor must be the first parent: %#v", events[0])
 	}
 }
 
