@@ -107,6 +107,43 @@ const recordFeedingSchema = `{
   "additionalProperties": false
 }`
 
+const measurementProperties = `"weight_g": {
+    "type": "integer",
+    "minimum": 300,
+    "maximum": 30000,
+    "description": "Measured weight in grams. Omit when weight was not measured at this visit — never send 0 or repeat an earlier value."
+  },
+  "length_mm": {
+    "type": "integer",
+    "minimum": 150,
+    "maximum": 1500,
+    "description": "Measured body length in millimetres. Omit when not measured."
+  },
+  "head_circumference_mm": {
+    "type": "integer",
+    "minimum": 150,
+    "maximum": 700,
+    "description": "Measured head circumference in millimetres. Omit when not measured."
+  },
+  "occurred_at": {
+    "type": "string",
+    "description": "When the measurement was taken (a visit or weighing), if not now. RFC3339 with offset, or a local time in the household timezone (2026-11-22T03:10, 2026-11-22 03:10, or 03:10 for today)."
+  },
+  "note": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Where/whom it was measured by, or the parent's own words."
+  }`
+
+const recordMeasurementSchema = `{
+  "type": "object",
+  "properties": {
+    ` + measurementProperties + `,
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
 const recordDiaperSchema = `{
   "type": "object",
   "properties": {
@@ -143,7 +180,7 @@ const queryEventsSchema = `{
   "properties": {
     "from_date": {"type": "string", "description": "First local day to include, YYYY-MM-DD. Defaults to 7 days before to_date."},
     "to_date": {"type": "string", "description": "Last local day to include, YYYY-MM-DD. Defaults to today."},
-    "kind": {"type": "string", "enum": ["feeding", "diaper", "all"], "description": "Filter by event kind. Default all."},
+    "kind": {"type": "string", "enum": ["feeding", "diaper", "measurement", "all"], "description": "Filter by event kind. Default all."},
     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Page size, default 50."},
     "offset": {"type": "integer", "minimum": 0, "description": "Rows to skip, for paging. Default 0."},
     "include_void": {"type": "boolean", "description": "Include events that were voided by a correction. Default false."},
@@ -182,6 +219,12 @@ const correctEventSchema = `{
       "required": ["classification"],
       "additionalProperties": false
     },
+    "measurement": {
+      "type": "object",
+      "description": "Replacement growth measurement payload — send the COMPLETE corrected measurement, not just the changed field. Only for measurement events.",
+      "properties": {` + measurementProperties + `},
+      "additionalProperties": false
+    },
     "note": {"type": "string", "maxLength": 500},
     ` + identitySchema + `
   },
@@ -216,6 +259,12 @@ One message may report several events — "BAB jam 00.30, terus BAK jam 03.10" �
 	descRecordDiaper = `Record ONE diaper change. classification is required and must be one of wet, meconium, transitional, mixed, unknown. Use "unknown" when a change happened but the parent did not describe the contents — do not guess.
 
 A message that reports several changes ("BAB jam 00.30, BAK jam 03.10") needs one call per change, each with its own occurred_at. An identical repeated call from the same message returns the original record with duplicate=true instead of adding a second row.`
+
+	descRecordMeasurement = `Record ONE growth measurement (weight, length, head circumference) — typically from a clinic visit or a home weighing. At least one of weight_g, length_mm, head_circumference_mm is required.
+
+- Send only what was actually measured: omitting a field means "not measured at this visit" (stored NULL), never 0 and never a value carried over from an earlier visit.
+- Record the numbers the parent or clinician reported; never convert units and never compare against growth percentiles or judge whether the baby is growing well.
+- Use occurred_at for the date of the visit when it is not being reported in real time.`
 
 	descDailySummary = `Daily totals and the chronological timeline for one local calendar day in the household timezone (default Asia/Jakarta).
 

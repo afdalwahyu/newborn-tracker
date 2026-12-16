@@ -11,12 +11,13 @@ import (
 // So the schemas get their own test.
 func TestSchemasAreValidJSON(t *testing.T) {
 	schemas := map[string]string{
-		"record_feeding":    recordFeedingSchema,
-		"record_diaper":     recordDiaperSchema,
-		"get_daily_summary": getDailySummarySchema,
-		"query_events":      queryEventsSchema,
-		"correct_event":     correctEventSchema,
-		"get_baby_profile":  getBabyProfileSchema,
+		"record_feeding":     recordFeedingSchema,
+		"record_diaper":      recordDiaperSchema,
+		"record_measurement": recordMeasurementSchema,
+		"get_daily_summary":  getDailySummarySchema,
+		"query_events":       queryEventsSchema,
+		"correct_event":      correctEventSchema,
+		"get_baby_profile":   getBabyProfileSchema,
 	}
 	for name, raw := range schemas {
 		var v any
@@ -42,12 +43,13 @@ func TestSchemasAreValidJSON(t *testing.T) {
 // schema validation rejects the call before the handler can explain itself.
 func TestEverySchemaDeclaresIdentity(t *testing.T) {
 	schemas := map[string]string{
-		"record_feeding":    recordFeedingSchema,
-		"record_diaper":     recordDiaperSchema,
-		"get_daily_summary": getDailySummarySchema,
-		"query_events":      queryEventsSchema,
-		"correct_event":     correctEventSchema,
-		"get_baby_profile":  getBabyProfileSchema,
+		"record_feeding":     recordFeedingSchema,
+		"record_diaper":      recordDiaperSchema,
+		"record_measurement": recordMeasurementSchema,
+		"get_daily_summary":  getDailySummarySchema,
+		"query_events":       queryEventsSchema,
+		"correct_event":      correctEventSchema,
+		"get_baby_profile":   getBabyProfileSchema,
 	}
 	for name, raw := range schemas {
 		var v struct {

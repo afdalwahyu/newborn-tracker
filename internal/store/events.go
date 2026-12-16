@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/afdal/newborn-tracker/internal/domain"
+	"github.com/afdalwahyu/baby-tracker/internal/domain"
 )
 
 // RecordedBy identifies the parent who recorded (or last corrected) an event.
@@ -46,18 +46,27 @@ type Diaper struct {
 	Classification string `json:"classification"`
 }
 
+// Measurement is the growth projection of an event: one visit or home weighing.
+// A nil field means it was not measured then — never zero, never carried over.
+type Measurement struct {
+	WeightG             *int `json:"weight_g"`
+	LengthMM            *int `json:"length_mm"`
+	HeadCircumferenceMM *int `json:"head_circumference_mm"`
+}
+
 // Event is a stored tracker event with its kind-specific detail.
 type Event struct {
-	EventID    string     `json:"event_id"`
-	Kind       string     `json:"kind"`
-	OccurredAt time.Time  `json:"occurred_at"`
-	RecordedAt time.Time  `json:"recorded_at"`
-	RecordedBy RecordedBy `json:"recorded_by"`
-	Status     string     `json:"status"`
-	Revision   int        `json:"revision"`
-	Note       *string    `json:"note,omitempty"`
-	Feeding    *Feeding   `json:"feeding,omitempty"`
-	Diaper     *Diaper    `json:"diaper,omitempty"`
+	EventID     string       `json:"event_id"`
+	Kind        string       `json:"kind"`
+	OccurredAt  time.Time    `json:"occurred_at"`
+	RecordedAt  time.Time    `json:"recorded_at"`
+	RecordedBy  RecordedBy   `json:"recorded_by"`
+	Status      string       `json:"status"`
+	Revision    int          `json:"revision"`
+	Note        *string      `json:"note,omitempty"`
+	Feeding     *Feeding     `json:"feeding,omitempty"`
+	Diaper      *Diaper      `json:"diaper,omitempty"`
+	Measurement *Measurement `json:"measurement,omitempty"`
 }
 
 // RecordResult is returned by the record/correct operations.
@@ -330,6 +339,102 @@ func (s *Store) RecordDiaper(ctx context.Context, opt RecordOptions, in domain.D
 	return RecordResult{Event: ev}, nil
 }
 
+// measurementFingerprint renders the clinical content of a measurement
+// deterministically so a retried call dedupes but a corrected one does not.
+func measurementFingerprint(in domain.MeasurementInput) string {
+	var b strings.Builder
+	if in.WeightG != nil {
+		fmt.Fprintf(&b, "weight_g=%d;", *in.WeightG)
+	}
+	if in.LengthMM != nil {
+		fmt.Fprintf(&b, "length_mm=%d;", *in.LengthMM)
+	}
+	if in.HeadCircumferenceMM != nil {
+		fmt.Fprintf(&b, "head_circumference_mm=%d;", *in.HeadCircumferenceMM)
+	}
+	return b.String()
+}
+
+// RecordMeasurement stores one growth measurement event.
+func (s *Store) RecordMeasurement(ctx context.Context, opt RecordOptions, in domain.MeasurementInput) (RecordResult, error) {
+	in.Note = strings.TrimSpace(in.Note)
+	if err := domain.ValidateMeasurement(in); err != nil {
+		return RecordResult{}, err
+	}
+	if opt.OccurredAt.IsZero() {
+		opt.OccurredAt = opt.Now
+	}
+	if err := s.validateOccurredAt(opt.OccurredAt); err != nil {
+		return RecordResult{}, &domain.ValidationError{Field: "occurred_at", Code: "out_of_range", Message: err.Error()}
+	}
+	baby, err := s.GetBaby(ctx)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return RecordResult{}, fmt.Errorf("%w: no baby profile yet — create it before recording events", ErrConflict)
+		}
+		return RecordResult{}, err
+	}
+
+	var occurredForKey *time.Time
+	if opt.OccurredAtExplicit {
+		occurredForKey = &opt.OccurredAt
+	}
+	key := idempotencyKey(domain.KindMeasurement, opt.Actor.MessageID, occurredForKey, measurementFingerprint(in))
+	if existing, ok, err := s.eventByIdempotencyKey(ctx, key); err != nil {
+		return RecordResult{}, err
+	} else if ok {
+		return RecordResult{Event: existing, Duplicate: true}, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RecordResult{}, err
+	}
+	defer tx.Rollback()
+
+	now := s.now()
+	eventID := newID()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO events (id, baby_id, kind, occurred_at, recorded_at, recorded_by,
+			source_chat_id, source_chat_type, source_message_id, idempotency_key, status,
+			revision, note, created_at, updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?, 'active', 1, ?, ?, ?)`,
+		eventID, baby.ID, string(domain.KindMeasurement), formatTime(opt.OccurredAt), formatTime(now),
+		opt.Actor.Parent.ID, opt.Actor.ChatID, opt.Actor.ChatType, opt.Actor.MessageID, key,
+		nullStr(&in.Note), formatTime(now), formatTime(now)); err != nil {
+		if isUniqueViolation(err) {
+			_ = tx.Rollback()
+			if existing, ok, e := s.eventByIdempotencyKey(ctx, key); e == nil && ok {
+				return RecordResult{Event: existing, Duplicate: true}, nil
+			}
+		}
+		return RecordResult{}, fmt.Errorf("insert event: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO measurement (event_id, weight_g, length_mm, head_circumference_mm) VALUES (?,?,?,?)`,
+		eventID, nullable(in.WeightG), nullable(in.LengthMM), nullable(in.HeadCircumferenceMM)); err != nil {
+		return RecordResult{}, fmt.Errorf("insert measurement: %w", err)
+	}
+	if err := insertAudit(ctx, tx, now, "record_measurement", "event", eventID, &opt.Actor, map[string]any{
+		"occurred_at": formatTime(opt.OccurredAt),
+		"weight_g":    nullable(in.WeightG),
+		"length_mm":   nullable(in.LengthMM),
+		"head_mm":     nullable(in.HeadCircumferenceMM),
+		"event_kind":  "measurement",
+	}); err != nil {
+		return RecordResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return RecordResult{}, err
+	}
+
+	ev, err := s.GetEvent(ctx, eventID)
+	if err != nil {
+		return RecordResult{}, err
+	}
+	return RecordResult{Event: ev}, nil
+}
+
 func stringSliceOfKinds(amounts []domain.AmountInput) []string {
 	out := make([]string, 0, len(amounts))
 	for _, a := range amounts {
@@ -464,6 +569,21 @@ func (s *Store) loadDetail(ctx context.Context, ev *Event) error {
 			return fmt.Errorf("load diaper %s: %w", ev.EventID, err)
 		}
 		ev.Diaper = &d
+	case domain.KindMeasurement:
+		var (
+			m                    Measurement
+			weight, length, head sql.NullInt64
+		)
+		err := s.db.QueryRowContext(ctx,
+			`SELECT weight_g, length_mm, head_circumference_mm FROM measurement WHERE event_id = ?`, ev.EventID).
+			Scan(&weight, &length, &head)
+		if err != nil {
+			return fmt.Errorf("load measurement %s: %w", ev.EventID, err)
+		}
+		m.WeightG = intPtr(weight)
+		m.LengthMM = intPtr(length)
+		m.HeadCircumferenceMM = intPtr(head)
+		ev.Measurement = &m
 	}
 	return nil
 }

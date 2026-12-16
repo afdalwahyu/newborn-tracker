@@ -9,19 +9,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/afdal/newborn-tracker/internal/domain"
+	"github.com/afdalwahyu/baby-tracker/internal/domain"
 )
 
 // Correction is a full-record amendment. Supplying the kind-specific payload
 // replaces that section wholesale — clearer than field-level patches for a model
 // to author, and it always writes before/after snapshots.
 type Correction struct {
-	Void       bool
-	OccurredAt *time.Time
-	Feeding    *domain.FeedingInput
-	Diaper     *domain.DiaperInput
-	Note       *string
-	Reason     string
+	Void        bool
+	OccurredAt  *time.Time
+	Feeding     *domain.FeedingInput
+	Diaper      *domain.DiaperInput
+	Measurement *domain.MeasurementInput
+	Note        *string
+	Reason      string
 }
 
 // CorrectEvent amends an event, preserving history. The previous state and the
@@ -63,7 +64,7 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 	next.Revision = cur.Revision + 1
 
 	if c.Void {
-		if c.Feeding != nil || c.Diaper != nil || c.OccurredAt != nil {
+		if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil || c.OccurredAt != nil {
 			return RecordResult{}, &domain.ValidationError{Field: "void", Code: "conflict",
 				Message: "void cannot be combined with field changes; send a void correction on its own"}
 		}
@@ -77,7 +78,7 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 		}
 		switch domain.Kind(cur.Kind) {
 		case domain.KindFeeding:
-			if c.Diaper != nil {
+			if c.Diaper != nil || c.Measurement != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "diaper", Code: "kind_mismatch",
 					Message: "this event is a feeding record; send a feeding payload"}
 			}
@@ -90,7 +91,7 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 			}
 			next.Feeding = feedingFromInput(in)
 		case domain.KindDiaper:
-			if c.Feeding != nil {
+			if c.Feeding != nil || c.Measurement != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "feeding", Code: "kind_mismatch",
 					Message: "this event is a diaper record; send a diaper payload"}
 			}
@@ -102,6 +103,19 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 				cls = string(c.Diaper.Classification)
 			}
 			next.Diaper = &Diaper{Classification: cls}
+		case domain.KindMeasurement:
+			if c.Feeding != nil || c.Diaper != nil {
+				return RecordResult{}, &domain.ValidationError{Field: "measurement", Code: "kind_mismatch",
+					Message: "this event is a measurement record; send a measurement payload"}
+			}
+			in := measurementInputFromEvent(cur)
+			if c.Measurement != nil {
+				in = *c.Measurement
+			}
+			if err := domain.ValidateMeasurement(in); err != nil {
+				return RecordResult{}, err
+			}
+			next.Measurement = measurementFromInput(in)
 		}
 		if c.Note != nil {
 			next.Note = c.Note
@@ -148,6 +162,13 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 				`UPDATE diaper SET classification = ? WHERE event_id = ?`,
 				next.Diaper.Classification, eventID); err != nil {
 				return RecordResult{}, fmt.Errorf("update diaper: %w", err)
+			}
+		case domain.KindMeasurement:
+			m := next.Measurement
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE measurement SET weight_g = ?, length_mm = ?, head_circumference_mm = ? WHERE event_id = ?`,
+				nullable(m.WeightG), nullable(m.LengthMM), nullable(m.HeadCircumferenceMM), eventID); err != nil {
+				return RecordResult{}, fmt.Errorf("update measurement: %w", err)
 			}
 		}
 	}
@@ -207,6 +228,27 @@ func nullEmpty(s string) any {
 		return nil
 	}
 	return s
+}
+
+func measurementInputFromEvent(ev Event) domain.MeasurementInput {
+	in := domain.MeasurementInput{}
+	if ev.Measurement != nil {
+		in.WeightG = ev.Measurement.WeightG
+		in.LengthMM = ev.Measurement.LengthMM
+		in.HeadCircumferenceMM = ev.Measurement.HeadCircumferenceMM
+	}
+	if ev.Note != nil {
+		in.Note = *ev.Note
+	}
+	return in
+}
+
+func measurementFromInput(in domain.MeasurementInput) *Measurement {
+	return &Measurement{
+		WeightG:             in.WeightG,
+		LengthMM:            in.LengthMM,
+		HeadCircumferenceMM: in.HeadCircumferenceMM,
+	}
 }
 
 func feedingInputFromEvent(ev Event) domain.FeedingInput {
