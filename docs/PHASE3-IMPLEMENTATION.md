@@ -1,8 +1,13 @@
 # Phase 3 implementation note — milestones, checkups, guidance
 
-Branch `child-health-phase-3`, schema 7, version 1.4.0, 16 MCP tools (11 existing
+Branch `child-health-phase-3`, schema 8, version 1.4.1, 16 MCP tools (11 existing
 unchanged + 5 new). Migration `0007_milestones_checkups.sql` is generated from the
-verified files in `/root/child-health/data/`; those files were not edited.
+verified files in `/root/child-health/data/`; the post-0007 wording corrections in
+`0008` are mirrored back into those files.
+`0007` is already applied on the live database and stays immutable; migration
+`0008_phase3_data_fixes.sql` carries the post-0007 corrections: Indonesian
+language review wording fixes, `bf_3_5d` hours 72/120, `ref_guidance.conflict_note_id`
+and the Indonesian translations of the four conflict notes.
 
 ## Seed and row counts
 
@@ -48,22 +53,28 @@ untouched; the new ids use the `S_…` prefix so there is no collision. Total
   within the 30-day window (configurable; `include_upcoming=false` omits it).
   Corrected age reuses `growth.CorrectedAgeDays` (GA < 37w0d, chronological age
   < 730.5 days) and is exposed as a labelled secondary field; the status bands
-  themselves use chronological age, as the plan states. No diagnostic wording.
+  themselves use chronological age, as the plan states. Status keys and labels
+  are descriptive, and explanatory notes quote the non-diagnostic guidance
+  ("bukan diagnosis", "tidak ada skor yang dihitung"); official source terms
+  such as KPSP `Penyimpangan` and the Permenkes title are kept verbatim.
 - **`internal/checkup`** — statuses `done | window_open | due | upcoming |
-  not_recorded`. Hour windows are inclusive from the birth instant (KN1 6–48 h,
-  KN2 72–168 h, KN3 192–672 h, SHK 48–72 h); month windows are half-open
+  not_recorded`. Hour-based source windows apply ONLY to `buku_kia_2024` rows
+  (KN1 6–48 h, KN2 72–168 h, KN3 192–672 h, SHK 48–72 h), inclusive from the
+  birth instant and exposed as `window_start_at`/`window_end_at` (RFC3339, hour
+  rows only) alongside the date-only bounds; month windows are half-open
   `[min,max)`. `done` only from a recorded checkup event. Immunisation and
   measurement events inside the window populate `evidence` and never change
   status. Closed window with no record = `not_recorded`.
   - Bright Futures visits and KPSP screening rows (all rows with no source
     window) use `window_source: "tracker_convention"`: due at nominal age, open
     until the next item of the same source set + kind. This applies to every
-    Bright Futures visit including `bf_3_5d` (its seed hour columns are NULL;
-    hour-based source windows apply only to `buku_kia_2024` rows). BF `due` is
-    used while the derived window is open; explicit windows use `window_open`.
-    The last in-scope KPSP band (`kemenkes_kpsp_60m`) closes at 66 months, the
-    next Permenkes screening age; `bf_5y` closes at the 6-year visit (72 months),
-    the next AAP visit.
+    Bright Futures visit including `bf_3_5d`: its seed now carries hours 72/120,
+    its due is `birth + 72 h` (via `age_min_hours`), and it stays
+    `tracker_convention` (open until the next visit); hour-based source windows
+    apply only to `buku_kia_2024` rows. BF `due` is used while the derived
+    window is open; explicit windows use `window_open`. The last in-scope KPSP
+    band (`kemenkes_kpsp_60m`) closes at 66 months, the next Permenkes screening
+    age; `bf_5y` closes at the 6-year visit (72 months), the next AAP visit.
   - `next` = earliest `window_open`/`due`/`upcoming`, else earliest
     `not_recorded`. `weigh` rows are omitted from the list and from `next`
     unless `include_weigh` / `--include-weigh` is set.
@@ -72,7 +83,8 @@ untouched; the new ids use the `S_…` prefix so there is no collision. Total
   zero `AsOf` returns a zero `Result` (the store always supplies `AsOf`).
 - **`internal/guidance`** — completed calendar months, half-open windows,
   `age_max_months NULL` open-ended, multiple cards per topic preserved, source
-  info and `conflict_note` always carried.
+  info, `conflict_note` (English) and `conflict_note_id` (Indonesian) carried
+  where present.
 
 ## Recording and correction
 
@@ -88,9 +100,8 @@ untouched; the new ids use the `S_…` prefix so there is no collision. Total
   is required by the MCP tool; recorded through the normal event/idempotency/
   audit path (audit action `record_checkup`). Duplicate `checkup_code` conflicts
   like milestone. `correct_event` accepts nested `milestone` / `checkup`
-  payloads (mirroring the immunisation branch) and writes revisions.
-- `correct_event` now also accepts `milestone` and `checkup` payloads; a
-  milestone correction can clear `achieved_at` by omitting it.
+  payloads (mirroring the immunisation branch) and writes revisions; a milestone
+  correction can clear `achieved_at` by omitting it.
 - Summary/timeline: milestone and checkup events appear in the timeline
   (`milestone <code>`, `checkup <code>`) and `event_count`, but never in
   feeding/diaper/immunisation counters.
@@ -107,17 +118,25 @@ untouched; the new ids use the `S_…` prefix so there is no collision. Total
 - `newborn checkups [--json] [--as-of YYYY-MM-DD] [--include-weigh]` →
   `{as_of,birth_date,birth_at,include_weigh,counts,next,checkups,notes}`. Each
   row: `{code,source_set,kind,title,title_en?,age_months?,due_date,window_start,
-  window_end?,window_source,status,upcoming_soon?,optional,sex_scope?,
-  season_months?,what_en?,what_id?,why_en?,why_id?,source_ref,source,
-  recorded?,evidence:[…]}`.
+  window_end?,window_start_at?,window_end_at?,window_source,status,upcoming_soon?,
+  optional,sex_scope?,season_months?,what_en?,what_id?,why_en?,why_id?,
+  source_ref,source,recorded?,evidence:[…]}`. `window_start_at`/`window_end_at`
+  are RFC3339 timestamps and appear only on hour-based `buku_kia_2024` rows.
 - `newborn guidance [--json] [--as-of YYYY-MM-DD]` →
   `{as_of,birth_date,age_months,topics:[{topic,cards}],cards,notes}`; each card:
   `{id,topic,age_min_months,age_max_months,text_id,text_en?,source_ref,
-  conflict_note?,source}`.
+  conflict_note?,conflict_note_id?,source}`. `conflict_note_id` is the
+  Indonesian conflict note (cards 9–12), `conflict_note` the English one.
 
-Human CLI output is Indonesian and descriptive ("belum terlihat — sampaikan
-saat kontrol berikutnya", "tidak ada catatan; bila sudah dilakukan, catat",
-"saatnya kontrol (konvensi pelacak)"); no diagnostic labels or overdue wording.
+Human CLI output for milestones, checkups and guidance is Indonesian and
+descriptive ("belum terlihat — sampaikan saat kontrol berikutnya", "tidak ada
+catatan; bila sudah dilakukan, catat", "saatnya kontrol (konvensi pelacak)",
+"masa kontrol berlangsung"). The CLI prints fixed Indonesian explanatory notes
+under `Catatan:`; the English `notes` array remains in the JSON/MCP payload.
+Status keys and labels are descriptive and use no overdue wording; the
+explanatory notes quote the prohibitions, while official source terms such as
+KPSP `Penyimpangan` and the Permenkes title are kept verbatim in the cited
+source text.
 
 ## Tests run
 
@@ -127,22 +146,25 @@ Inside `golang:1.25-alpine` with zoneinfo mounted:
 gofmt -l . && go vet ./... && go test -count=1 ./...
 ```
 
-Added tests: populated-v6 migration (row preservation, schema 7, FK check,
-reference counts, snapshot), reference traceability/diagnostic-word scan
-(including `sha256 IS NULL` on every source other than `S_CDC`/`S_KPSP`),
-milestone band boundary / 24-month corrected-age cutoff / leap-day / observed,
-checkup hour and month boundaries / BF due-until-next / KPSP derived window /
+Added tests: populated-v6 migration (row preservation, schema 8, FK check,
+reference counts, snapshot), migration 0008 data fixes (language corrections,
+`bf_3_5d` hours 72/120, `conflict_note_id` translations), reference
+traceability/diagnostic-word scan (including `sha256 IS NULL` on every source
+other than `S_CDC`/`S_KPSP`), shared age helpers, milestone band boundary /
+24-month corrected-age cutoff / leap-day / observed, checkup hour and month
+boundaries / hour-window `window_start_at`/`window_end_at` timestamps / BF
+due-until-next incl. `bf_3_5d` birth+72h / KPSP derived window /
 evidence-never-done / not_recorded / weigh next exclusion, guidance edges,
-multiple cards and the vitamin D `[0,13)`/`[13,60)` switch at 12/13 months,
-store milestone/checkup idempotency + correction validation (code existence,
-duplicate-code conflict, before-birth bound) + summary isolation, and MCP
-contract (16 tools, schemas, e2e milestone/checkup/guidance flow, argument
-validation and nested milestone/checkup corrections).
+`conflict_note_id`, multiple cards and the vitamin D `[0,13)`/`[13,60)` switch
+at 12/13 months, store milestone/checkup idempotency + correction validation
+(code existence, duplicate-code conflict, before-birth bound) + summary
+isolation, and MCP contract (16 tools, schemas, e2e milestone/checkup/guidance
+flow, argument validation and nested milestone/checkup corrections).
 
 ## Release check (mandatory before deploy)
 
 The unit migration test uses a small populated-v6 fixture. Before deploying,
-run migration 0007 against a **full copy** of the live database (never the live
+run migrations 0007 and 0008 against a **full copy** of the live database (never the live
 volume) and verify the migrated copy preserves the plan §7 snapshot counts:
 399 events / 256 feeding / 87 diaper / 143 measurement / 24 immunization / 425
 audit rows, with `pragma foreign_key_check` clean and the seed counts

@@ -12,7 +12,7 @@ RUN go mod download
 
 COPY . .
 
-ARG VERSION=1.4.0
+ARG VERSION=1.4.1
 # GOMAXPROCS=2 keeps the build inside a 2 vCPU / 2 GB VPS.
 RUN CGO_ENABLED=0 GOMAXPROCS=2 go build \
       -trimpath \

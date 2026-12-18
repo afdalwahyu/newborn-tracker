@@ -65,7 +65,7 @@ func New(opt Options) *Server {
 				"profile facts, assess_growth/get_growth_chart for WHO growth position, get_immunization_status for the "+
 				"Indonesian (Kemenkes default, IDAI comparison) immunisation schedule, get_milestone_status for the CDC 2022/KPSP milestone "+
 				"checklist, get_checkup_status for the visit/checkup schedule, and get_guidance for age-matched parent guidance cards. "+
-				"Status words are descriptive, never diagnostic: not_observed means 'belum terlihat — sampaikan saat kontrol berikutnya', and a closed "+
+				"Status keys are descriptive and the notes quote the non-diagnostic guidance, while official source terms are kept verbatim: not_observed means 'belum terlihat — sampaikan saat kontrol berikutnya', and a closed "+
 				"window with no record is not_recorded, never done and never silently overdue. Never invent clinical thresholds or judge feeding adequacy: "+
 				"record and report, and refer questions about intake or output to the family's paediatric team."),
 	)

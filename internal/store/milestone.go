@@ -34,8 +34,46 @@ func milestoneFingerprint(in domain.MilestoneInput, achieved string) string {
 	return b.String()
 }
 
-func dateString(t time.Time, loc *time.Location) string {
-	return t.In(loc).Format("2006-01-02")
+// localDate formats t as the calendar date in the household timezone. Stored
+// dates, idempotency fingerprints and validation all go through this so a UTC
+// timestamp near midnight cannot validate as one local date and store another.
+func (s *Store) localDate(t time.Time) string {
+	return t.In(s.loc).Format("2006-01-02")
+}
+
+// requireMilestoneCode rejects a milestone code that is not in ref_milestone.
+func (s *Store) requireMilestoneCode(ctx context.Context, code string) error {
+	var ref int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ref_milestone WHERE code = ?`, code).Scan(&ref); err != nil {
+		return fmt.Errorf("check ref_milestone %s: %w", code, err)
+	}
+	if ref == 0 {
+		return &domain.ValidationError{Field: "milestone_code", Code: "not_found",
+			Message: fmt.Sprintf("unknown milestone_code %q; read the available codes from get_milestone_status", code)}
+	}
+	return nil
+}
+
+// milestoneConflict returns the first active milestone event holding code,
+// optionally excluding excludeEventID (the event being corrected).
+func (s *Store) milestoneConflict(ctx context.Context, code, excludeEventID string) (string, bool, error) {
+	q := `SELECT e.id FROM events e JOIN milestone m ON m.event_id = e.id
+		WHERE m.milestone_code = ? AND e.status = 'active'`
+	args := []any{code}
+	if excludeEventID != "" {
+		q += ` AND e.id <> ?`
+		args = append(args, excludeEventID)
+	}
+	q += ` ORDER BY e.occurred_at, e.id LIMIT 1`
+	var existingID string
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&existingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("find milestone conflict for %s: %w", code, err)
+	}
+	return existingID, true, nil
 }
 
 // RecordMilestone stores one observed milestone event through the same event,
@@ -61,31 +99,18 @@ func (s *Store) RecordMilestone(ctx context.Context, opt RecordOptions, in domai
 		return RecordResult{}, err
 	}
 
-	loc := s.loc
-	birthDate := time.Date(baby.BirthAt.In(loc).Year(), baby.BirthAt.In(loc).Month(), baby.BirthAt.In(loc).Day(), 0, 0, 0, 0, loc)
-	nowDate := time.Date(opt.Now.In(loc).Year(), opt.Now.In(loc).Month(), opt.Now.In(loc).Day(), 0, 0, 0, 0, loc)
-	achieved := ""
-	if in.AchievedAt != nil {
-		ad := in.AchievedAt.In(loc)
-		aday := time.Date(ad.Year(), ad.Month(), ad.Day(), 0, 0, 0, 0, loc)
-		if aday.Before(birthDate) {
-			return RecordResult{}, &domain.ValidationError{Field: "achieved_at", Code: "out_of_range",
-				Message: fmt.Sprintf("achieved_at %s is before the birth date %s", aday.Format("2006-01-02"), birthDate.Format("2006-01-02"))}
-		}
-		if aday.After(nowDate) {
-			return RecordResult{}, &domain.ValidationError{Field: "achieved_at", Code: "out_of_range",
-				Message: fmt.Sprintf("achieved_at %s is in the future (today is %s)", aday.Format("2006-01-02"), nowDate.Format("2006-01-02"))}
-		}
-		achieved = aday.Format("2006-01-02")
-	}
-
-	var ref int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ref_milestone WHERE code = ?`, in.MilestoneCode).Scan(&ref); err != nil {
+	if err := s.validateOccurredAtNotBeforeBirth(opt.OccurredAt, baby.BirthAt); err != nil {
 		return RecordResult{}, err
 	}
-	if ref == 0 {
-		return RecordResult{}, &domain.ValidationError{Field: "milestone_code", Code: "not_found",
-			Message: fmt.Sprintf("unknown milestone_code %q; read the available codes from get_milestone_status", in.MilestoneCode)}
+	if err := s.validateAchievedAt(in.AchievedAt, baby, opt.Now); err != nil {
+		return RecordResult{}, err
+	}
+	achieved := ""
+	if in.AchievedAt != nil {
+		achieved = s.localDate(*in.AchievedAt)
+	}
+	if err := s.requireMilestoneCode(ctx, in.MilestoneCode); err != nil {
+		return RecordResult{}, err
 	}
 
 	var occurredForKey *time.Time
@@ -99,22 +124,16 @@ func (s *Store) RecordMilestone(ctx context.Context, opt RecordOptions, in domai
 		return RecordResult{Event: existing, Duplicate: true}, nil
 	}
 
-	var existingID string
-	err = s.db.QueryRowContext(ctx,
-		`SELECT e.id FROM events e JOIN milestone m ON m.event_id = e.id
-		 WHERE m.milestone_code = ? AND e.status = 'active' ORDER BY e.occurred_at, e.id LIMIT 1`,
-		in.MilestoneCode).Scan(&existingID)
-	if err == nil {
+	if existingID, ok, err := s.milestoneConflict(ctx, in.MilestoneCode, ""); err != nil {
+		return RecordResult{}, err
+	} else if ok {
 		return RecordResult{}, fmt.Errorf("%w: milestone %s is already recorded for this child (event %s); use correct_event to amend it instead of recording it twice",
 			ErrConflict, in.MilestoneCode, existingID)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return RecordResult{}, err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return RecordResult{}, err
+		return RecordResult{}, fmt.Errorf("begin milestone transaction: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -129,6 +148,8 @@ func (s *Store) RecordMilestone(ctx context.Context, opt RecordOptions, in domai
 		opt.Actor.Parent.ID, opt.Actor.ChatID, opt.Actor.ChatType, opt.Actor.MessageID, key,
 		nullStr(&in.Note), formatTime(now), formatTime(now)); err != nil {
 		if isUniqueViolation(err) {
+			// The insert failed; roll back explicitly before the retry lookup.
+			// The rollback error itself is not actionable once tx is aborted.
 			_ = tx.Rollback()
 			if existing, ok, e := s.eventByIdempotencyKey(ctx, key); e == nil && ok {
 				return RecordResult{Event: existing, Duplicate: true}, nil
@@ -151,12 +172,12 @@ func (s *Store) RecordMilestone(ctx context.Context, opt RecordOptions, in domai
 		return RecordResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return RecordResult{}, err
+		return RecordResult{}, fmt.Errorf("commit milestone transaction: %w", err)
 	}
 
 	ev, err := s.GetEvent(ctx, eventID)
 	if err != nil {
-		return RecordResult{}, err
+		return RecordResult{}, fmt.Errorf("load recorded milestone event %s: %w", eventID, err)
 	}
 	return RecordResult{Event: ev}, nil
 }
@@ -172,19 +193,19 @@ func (s *Store) GetMilestoneStatus(ctx context.Context, asOf time.Time, sourceSe
 		if errors.Is(err, ErrNotFound) {
 			return MilestoneStatusResult{}, fmt.Errorf("%w: no baby profile yet — create one before reading milestones", ErrNotFound)
 		}
-		return MilestoneStatusResult{}, err
+		return MilestoneStatusResult{}, fmt.Errorf("get baby for milestone status: %w", err)
 	}
 	items, err := s.loadRefMilestones(ctx, sourceSet)
 	if err != nil {
-		return MilestoneStatusResult{}, err
+		return MilestoneStatusResult{}, fmt.Errorf("load milestone references: %w", err)
 	}
 	recorded, err := s.loadRecordedMilestones(ctx)
 	if err != nil {
-		return MilestoneStatusResult{}, err
+		return MilestoneStatusResult{}, fmt.Errorf("load recorded milestones: %w", err)
 	}
 	sources, err := s.loadMilestoneSources(ctx, sourceSet)
 	if err != nil {
-		return MilestoneStatusResult{}, err
+		return MilestoneStatusResult{}, fmt.Errorf("load milestone sources: %w", err)
 	}
 	return milestone.Compute(milestone.Input{
 		BirthAt:            baby.BirthAt,
@@ -209,7 +230,7 @@ func (s *Store) loadRefMilestones(ctx context.Context, sourceSet string) ([]mile
 	q += ` ORDER BY age_months, code`
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query ref_milestone: %w", err)
 	}
 	defer rows.Close()
 	var out []milestone.Item
@@ -222,14 +243,17 @@ func (s *Store) loadRefMilestones(ctx context.Context, sourceSet string) ([]mile
 		)
 		if err := rows.Scan(&it.Code, &it.SourceSet, &it.AgeMonths, &it.Domain, &it.TextOrig,
 			&textID, &isScreening, &it.SourceRef, &notes); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan ref_milestone: %w", err)
 		}
 		it.TextID = strPtr(textID)
 		it.IsScreening = isScreening != 0
 		it.Notes = strPtr(notes)
 		out = append(out, it)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate ref_milestone: %w", err)
+	}
+	return out, nil
 }
 
 func (s *Store) loadRecordedMilestones(ctx context.Context) ([]milestone.Recorded, error) {
@@ -239,7 +263,7 @@ func (s *Store) loadRecordedMilestones(ctx context.Context) ([]milestone.Recorde
 		 WHERE e.kind = 'milestone' AND e.status = 'active'
 		 ORDER BY e.occurred_at, e.id`)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query recorded milestones: %w", err)
 	}
 	defer rows.Close()
 	var out []milestone.Recorded
@@ -251,18 +275,21 @@ func (s *Store) loadRecordedMilestones(ctx context.Context) ([]milestone.Recorde
 			note     sql.NullString
 		)
 		if err := rows.Scan(&r.EventID, &occurred, &r.MilestoneCode, &r.ObservedBy, &achieved, &note); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan recorded milestone: %w", err)
 		}
 		t, err := parseTime(occurred)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parse milestone occurred_at %q: %w", occurred, err)
 		}
 		r.OccurredAt = t.In(s.loc)
 		r.AchievedAt = strPtr(achieved)
 		r.Note = strPtr(note)
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate recorded milestones: %w", err)
+	}
+	return out, nil
 }
 
 func (s *Store) loadMilestoneSources(ctx context.Context, sourceSet string) ([]milestone.SourceInfo, error) {
@@ -276,16 +303,19 @@ func (s *Store) loadMilestoneSources(ctx context.Context, sourceSet string) ([]m
 	q += ` ORDER BY s.id`
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query milestone sources: %w", err)
 	}
 	defer rows.Close()
 	out := []milestone.SourceInfo{}
 	for rows.Next() {
 		var si milestone.SourceInfo
 		if err := rows.Scan(&si.ID, &si.Title, &si.URL); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan milestone source: %w", err)
 		}
 		out = append(out, si)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate milestone sources: %w", err)
+	}
+	return out, nil
 }

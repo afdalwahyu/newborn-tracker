@@ -35,7 +35,7 @@ import (
 )
 
 // Version is the service version, overridden at build time with -X.
-var Version = "1.4.0"
+var Version = "1.4.1"
 
 func main() {
 	cmd := "serve"
@@ -846,28 +846,28 @@ func runImmunization(args []string) error {
 		return nil
 	}
 	fmt.Printf("%s (%s)\n", res.Schedule.Label, res.Schedule.ID)
-	fmt.Printf("as of %s, birth date %s\n", res.AsOf, res.BirthDate)
+	fmt.Printf("per %s, tanggal lahir %s\n", res.AsOf, res.BirthDate)
 	if res.NextDueDate != "" {
 		names := make([]string, 0, len(res.NextDue))
 		for _, d := range res.NextDue {
-			names = append(names, fmt.Sprintf("%s dose %d (%s)", d.VaccineCode, d.DoseNo, d.AgeLabel))
+			names = append(names, fmt.Sprintf("%s dosis %d (%s)", d.VaccineCode, d.DoseNo, d.AgeLabel))
 		}
-		fmt.Printf("next due %s: %s\n", res.NextDueDate, strings.Join(names, ", "))
+		fmt.Printf("jatuh tempo berikutnya %s: %s\n", res.NextDueDate, strings.Join(names, ", "))
 	}
 	if len(res.Overdue) == 0 {
-		fmt.Println("overdue: none")
+		fmt.Println("terlambat: tidak ada")
 	} else {
-		fmt.Println("overdue / missed:")
+		fmt.Println("terlambat / terlewat:")
 		for _, d := range res.Overdue {
-			line := fmt.Sprintf("  %s dose %d — %s (due %s, window ended %s)", d.VaccineCode, d.DoseNo, d.Status, d.DueDate, d.WindowEnd)
+			line := fmt.Sprintf("  %s dosis %d — %s (jatuh tempo %s, rentang berakhir %s)", d.VaccineCode, d.DoseNo, d.Status, d.DueDate, d.WindowEnd)
 			if d.CatchUp != nil {
-				line += fmt.Sprintf("; catch-up from %s", d.CatchUp.EarliestNextDate)
+				line += fmt.Sprintf("; kejar dari %s", d.CatchUp.EarliestNextDate)
 			}
 			fmt.Println(line)
 		}
 	}
 	if len(res.Optional) > 0 {
-		fmt.Printf("optional doses: %d\n", len(res.Optional))
+		fmt.Printf("dosis opsional: %d\n", len(res.Optional))
 	}
 	return nil
 }
@@ -931,7 +931,7 @@ func runMilestones(args []string) error {
 		fmt.Println(string(out))
 		return nil
 	}
-	fmt.Printf("Perkembangan per %s — usia %d bulan", res.AsOf, res.Age.Months)
+	fmt.Printf("Status perkembangan per %s — usia %d bulan", res.AsOf, res.Age.Months)
 	if res.Age.CorrectedAge && res.Age.CorrectedAgeMonths != nil {
 		fmt.Printf(" (usia koreksi %d bulan)", *res.Age.CorrectedAgeMonths)
 	}
@@ -965,10 +965,10 @@ func runMilestones(args []string) error {
 	}
 	printBucket("observed", "Terlihat")
 	printBucket("not_observed", "Belum terlihat — sampaikan saat kontrol berikutnya")
-	printBucket("upcoming", "Segera")
-	for _, n := range res.Notes {
-		fmt.Println("Catatan:", n)
-	}
+	printBucket("upcoming", "Akan datang")
+	fmt.Println("Catatan:")
+	fmt.Println("  Milestone adalah daftar pemantauan dan KPSP adalah petunjuk skrining; ini bukan diagnosis dan tidak ada skor yang dihitung.")
+	fmt.Println("  Item yang ditandai belum terlihat adalah pengingat untuk disampaikan saat kontrol berikutnya, bukan label keterlambatan.")
 	return nil
 }
 
@@ -981,7 +981,7 @@ func checkupStatusID(status string) string {
 	case "done":
 		return "tercatat"
 	case "window_open":
-		return "jendela terbuka"
+		return "masa kontrol berlangsung"
 	case "due":
 		return "saatnya kontrol (konvensi pelacak)"
 	case "upcoming":
@@ -991,6 +991,16 @@ func checkupStatusID(status string) string {
 	default:
 		return status
 	}
+}
+
+// formatLocalAt renders an RFC3339 timestamp in the household timezone as a
+// readable local date-time, falling back to the raw value when parsing fails.
+func formatLocalAt(raw string, loc *time.Location) string {
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return raw
+	}
+	return t.In(loc).Format("2006-01-02 15:04")
 }
 
 func runCheckups(args []string) error {
@@ -1033,12 +1043,27 @@ func runCheckups(args []string) error {
 		if res.Next.DueDate != "" {
 			fmt.Printf(" (tanggal %s)", res.Next.DueDate)
 		}
+		if res.Next.WindowStartAt != "" {
+			start := formatLocalAt(res.Next.WindowStartAt, cfg.Location)
+			if res.Next.WindowEndAt != "" {
+				fmt.Printf(" (rentang %s s.d. %s)", start, formatLocalAt(res.Next.WindowEndAt, cfg.Location))
+			} else {
+				fmt.Printf(" (mulai %s)", start)
+			}
+		}
 		fmt.Println()
 	}
 	for _, c := range res.Checkups {
 		line := fmt.Sprintf("  [%s] %s — %s", c.Code, c.Title, checkupStatusID(c.Status))
-		if c.WindowEnd != "" {
-			line += fmt.Sprintf(" (jendela %s s.d. %s)", c.WindowStart, c.WindowEnd)
+		if c.WindowEnd != "" || c.WindowEndAt != "" {
+			start, end := c.WindowStart, c.WindowEnd
+			if c.WindowStartAt != "" {
+				start = formatLocalAt(c.WindowStartAt, cfg.Location)
+			}
+			if c.WindowEndAt != "" {
+				end = formatLocalAt(c.WindowEndAt, cfg.Location)
+			}
+			line += fmt.Sprintf(" (rentang %s s.d. %s)", start, end)
 		}
 		if c.WindowSource == "tracker_convention" {
 			line += " (konvensi pelacak)"
@@ -1055,15 +1080,33 @@ func runCheckups(args []string) error {
 			fmt.Printf("      bukti komponen (tidak menyelesaikan kontrol): %d\n", len(c.Evidence))
 		}
 	}
-	for _, n := range res.Notes {
-		fmt.Println("Catatan:", n)
-	}
+	fmt.Println("Catatan:")
+	fmt.Println("  Status selesai hanya berasal dari catatan kontrol. Imunisasi dan pengukuran di dalam rentang waktu hanya menjadi bukti dan tidak menyelesaikan kontrol.")
+	fmt.Println("  Baris dengan konvensi pelacak dijadwalkan pada usia nominal dan terbuka sampai jadwal berikutnya; ini konvensi pelacak, bukan rentang dari sumber resmi.")
+	fmt.Println("  Rentang jam sumber hanya berlaku untuk baris Buku KIA; bf_3_5d memakai konvensi pelacak dengan jatuh tempo 72 jam setelah lahir.")
 	return nil
 }
 
 // ---------------------------------------------------------------------------
 // guidance
 // ---------------------------------------------------------------------------
+
+func guidanceTopicID(topic string) string {
+	switch topic {
+	case "feeding":
+		return "Pemberian makan"
+	case "sleep":
+		return "Tidur"
+	case "oral":
+		return "Kesehatan gigi"
+	case "iron":
+		return "Zat besi"
+	case "vitamin_d":
+		return "Vitamin D"
+	default:
+		return topic
+	}
+}
 
 func runGuidance(args []string) error {
 	fs := flag.NewFlagSet("guidance", flag.ContinueOnError)
@@ -1100,7 +1143,7 @@ func runGuidance(args []string) error {
 	}
 	fmt.Printf("Panduan per %s — usia %d bulan\n", res.AsOf, res.AgeMonths)
 	for _, t := range res.Topics {
-		fmt.Printf("%s:\n", t.Topic)
+		fmt.Printf("%s:\n", guidanceTopicID(t.Topic))
 		for _, c := range t.Cards {
 			fmt.Printf("  - %s\n", c.TextID)
 			fmt.Printf("    Sumber: %s", c.Source.Title)
@@ -1108,13 +1151,17 @@ func runGuidance(args []string) error {
 				fmt.Printf(" (%s)", c.Source.URL)
 			}
 			fmt.Println()
-			if c.ConflictNote != nil && *c.ConflictNote != "" {
-				fmt.Printf("    Catatan perbedaan pedoman: %s\n", *c.ConflictNote)
+			conflict := c.ConflictNoteID
+			if conflict == nil || *conflict == "" {
+				conflict = c.ConflictNote
+			}
+			if conflict != nil && *conflict != "" {
+				fmt.Printf("    Catatan perbedaan pedoman: %s\n", *conflict)
 			}
 		}
 	}
-	for _, n := range res.Notes {
-		fmt.Println("Catatan:", n)
-	}
+	fmt.Println("Catatan:")
+	fmt.Println("  Kartu panduan disaring menurut usia dari sumber yang dikutip; ini bukan diagnosis atau resep.")
+	fmt.Println("  Kartu dengan catatan perbedaan pedoman memuat perbedaan panduan profesi dan program nasional.")
 	return nil
 }

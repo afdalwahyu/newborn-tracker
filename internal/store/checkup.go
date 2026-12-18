@@ -33,6 +33,52 @@ func checkupFingerprint(in domain.CheckupInput) string {
 	return b.String()
 }
 
+// validateOccurredAtNotBeforeBirth rejects an occurrence timestamp earlier than
+// the baby's birth time, using the same message for record and correction.
+func (s *Store) validateOccurredAtNotBeforeBirth(occurredAt, birthAt time.Time) error {
+	if occurredAt.Before(birthAt) {
+		return &domain.ValidationError{Field: "occurred_at", Code: "out_of_range",
+			Message: fmt.Sprintf("occurred_at %s is before the birth time %s",
+				occurredAt.In(s.loc).Format(time.RFC3339), birthAt.In(s.loc).Format(time.RFC3339))}
+	}
+	return nil
+}
+
+// requireCheckupCode rejects a checkup code that is not in ref_checkup.
+func (s *Store) requireCheckupCode(ctx context.Context, code string) error {
+	var ref int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ref_checkup WHERE code = ?`, code).Scan(&ref); err != nil {
+		return fmt.Errorf("check ref_checkup %s: %w", code, err)
+	}
+	if ref == 0 {
+		return &domain.ValidationError{Field: "checkup_code", Code: "not_found",
+			Message: fmt.Sprintf("unknown checkup_code %q; read the available codes from get_checkup_status", code)}
+	}
+	return nil
+}
+
+// checkupConflict returns the first active checkup event holding code,
+// optionally excluding excludeEventID (the event being corrected).
+func (s *Store) checkupConflict(ctx context.Context, code, excludeEventID string) (string, bool, error) {
+	q := `SELECT e.id FROM events e JOIN checkup c ON c.event_id = e.id
+		WHERE c.checkup_code = ? AND e.status = 'active'`
+	args := []any{code}
+	if excludeEventID != "" {
+		q += ` AND e.id <> ?`
+		args = append(args, excludeEventID)
+	}
+	q += ` ORDER BY e.occurred_at, e.id LIMIT 1`
+	var existingID string
+	err := s.db.QueryRowContext(ctx, q, args...).Scan(&existingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("find checkup conflict for %s: %w", code, err)
+	}
+	return existingID, true, nil
+}
+
 // RecordCheckup stores one recorded checkup/schedule item. It mirrors
 // RecordImmunization: same idempotency, validation and audit pattern. A second
 // active record for the same checkup_code is refused with a conflict pointing
@@ -55,19 +101,11 @@ func (s *Store) RecordCheckup(ctx context.Context, opt RecordOptions, in domain.
 		}
 		return RecordResult{}, err
 	}
-	if opt.OccurredAt.Before(baby.BirthAt) {
-		return RecordResult{}, &domain.ValidationError{Field: "occurred_at", Code: "out_of_range",
-			Message: fmt.Sprintf("occurred_at %s is before the birth time %s",
-				opt.OccurredAt.In(s.loc).Format(time.RFC3339), baby.BirthAt.In(s.loc).Format(time.RFC3339))}
-	}
-
-	var ref int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ref_checkup WHERE code = ?`, in.CheckupCode).Scan(&ref); err != nil {
+	if err := s.validateOccurredAtNotBeforeBirth(opt.OccurredAt, baby.BirthAt); err != nil {
 		return RecordResult{}, err
 	}
-	if ref == 0 {
-		return RecordResult{}, &domain.ValidationError{Field: "checkup_code", Code: "not_found",
-			Message: fmt.Sprintf("unknown checkup_code %q; read the available codes from get_checkup_status", in.CheckupCode)}
+	if err := s.requireCheckupCode(ctx, in.CheckupCode); err != nil {
+		return RecordResult{}, err
 	}
 
 	var occurredForKey *time.Time
@@ -81,22 +119,16 @@ func (s *Store) RecordCheckup(ctx context.Context, opt RecordOptions, in domain.
 		return RecordResult{Event: existing, Duplicate: true}, nil
 	}
 
-	var existingID string
-	err = s.db.QueryRowContext(ctx,
-		`SELECT e.id FROM events e JOIN checkup c ON c.event_id = e.id
-		 WHERE c.checkup_code = ? AND e.status = 'active' ORDER BY e.occurred_at, e.id LIMIT 1`,
-		in.CheckupCode).Scan(&existingID)
-	if err == nil {
+	if existingID, ok, err := s.checkupConflict(ctx, in.CheckupCode, ""); err != nil {
+		return RecordResult{}, err
+	} else if ok {
 		return RecordResult{}, fmt.Errorf("%w: checkup %s is already recorded for this child (event %s); use correct_event to amend it instead of recording it twice",
 			ErrConflict, in.CheckupCode, existingID)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return RecordResult{}, err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return RecordResult{}, err
+		return RecordResult{}, fmt.Errorf("begin checkup transaction: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -111,6 +143,8 @@ func (s *Store) RecordCheckup(ctx context.Context, opt RecordOptions, in domain.
 		opt.Actor.Parent.ID, opt.Actor.ChatID, opt.Actor.ChatType, opt.Actor.MessageID, key,
 		nullStr(&in.Note), formatTime(now), formatTime(now)); err != nil {
 		if isUniqueViolation(err) {
+			// The insert failed; roll back explicitly before the retry lookup.
+			// The rollback error itself is not actionable once tx is aborted.
 			_ = tx.Rollback()
 			if existing, ok, e := s.eventByIdempotencyKey(ctx, key); e == nil && ok {
 				return RecordResult{Event: existing, Duplicate: true}, nil
@@ -131,12 +165,12 @@ func (s *Store) RecordCheckup(ctx context.Context, opt RecordOptions, in domain.
 		return RecordResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return RecordResult{}, err
+		return RecordResult{}, fmt.Errorf("commit checkup transaction: %w", err)
 	}
 
 	ev, err := s.GetEvent(ctx, eventID)
 	if err != nil {
-		return RecordResult{}, err
+		return RecordResult{}, fmt.Errorf("load recorded checkup event %s: %w", eventID, err)
 	}
 	return RecordResult{Event: ev}, nil
 }
@@ -151,19 +185,19 @@ func (s *Store) GetCheckupStatus(ctx context.Context, asOf time.Time, includeWei
 		if errors.Is(err, ErrNotFound) {
 			return CheckupStatusResult{}, fmt.Errorf("%w: no baby profile yet — create one before reading checkups", ErrNotFound)
 		}
-		return CheckupStatusResult{}, err
+		return CheckupStatusResult{}, fmt.Errorf("get baby for checkup status: %w", err)
 	}
 	refs, err := s.loadRefCheckups(ctx)
 	if err != nil {
-		return CheckupStatusResult{}, err
+		return CheckupStatusResult{}, fmt.Errorf("load checkup references: %w", err)
 	}
 	recorded, err := s.loadRecordedCheckups(ctx)
 	if err != nil {
-		return CheckupStatusResult{}, err
+		return CheckupStatusResult{}, fmt.Errorf("load recorded checkups: %w", err)
 	}
 	evidence, err := s.loadCheckupEvidence(ctx)
 	if err != nil {
-		return CheckupStatusResult{}, err
+		return CheckupStatusResult{}, fmt.Errorf("load checkup evidence: %w", err)
 	}
 	return checkup.Compute(checkup.Input{
 		BirthAt:      baby.BirthAt,
@@ -185,7 +219,7 @@ func (s *Store) loadRefCheckups(ctx context.Context) ([]checkup.Ref, error) {
 		 FROM ref_checkup r JOIN ref_source s ON s.id = r.ref_source_id
 		 ORDER BY r.code`)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query ref_checkup: %w", err)
 	}
 	defer rows.Close()
 	var out []checkup.Ref
@@ -200,7 +234,7 @@ func (s *Store) loadRefCheckups(ctx context.Context) ([]checkup.Ref, error) {
 			&ageMinM, &ageMaxM, &ageMinH, &ageMaxH, &whatEn, &whatID, &whyEn, &whyID,
 			&optional, &sexScope, &season, &c.SourceRef, &notes,
 			&c.Source.ID, &c.Source.Title, &c.Source.URL); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan ref_checkup: %w", err)
 		}
 		c.TitleEn = strPtr(titleEn)
 		c.AgeMonths = intPtr(ageMonths)
@@ -218,7 +252,10 @@ func (s *Store) loadRefCheckups(ctx context.Context) ([]checkup.Ref, error) {
 		c.Notes = strPtr(notes)
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate ref_checkup: %w", err)
+	}
+	return out, nil
 }
 
 func (s *Store) loadRecordedCheckups(ctx context.Context) ([]checkup.Record, error) {
@@ -228,7 +265,7 @@ func (s *Store) loadRecordedCheckups(ctx context.Context) ([]checkup.Record, err
 		 WHERE e.kind = 'checkup' AND e.status = 'active'
 		 ORDER BY e.occurred_at, e.id`)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query recorded checkups: %w", err)
 	}
 	defer rows.Close()
 	var out []checkup.Record
@@ -240,18 +277,21 @@ func (s *Store) loadRecordedCheckups(ctx context.Context) ([]checkup.Record, err
 			note     sql.NullString
 		)
 		if err := rows.Scan(&r.EventID, &occurred, &r.CheckupCode, &facility, &note); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan recorded checkup: %w", err)
 		}
 		t, err := parseTime(occurred)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parse checkup occurred_at %q: %w", occurred, err)
 		}
 		r.OccurredAt = t.In(s.loc)
 		r.Facility = strPtr(facility)
 		r.Note = strPtr(note)
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate recorded checkups: %w", err)
+	}
+	return out, nil
 }
 
 func (s *Store) loadCheckupEvidence(ctx context.Context) ([]checkup.EvidenceEvent, error) {
@@ -265,7 +305,7 @@ func (s *Store) loadCheckupEvidence(ctx context.Context) ([]checkup.EvidenceEven
 		 WHERE e.status = 'active' AND e.kind IN ('immunization', 'measurement')
 		 ORDER BY e.occurred_at, e.id`)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query checkup evidence: %w", err)
 	}
 	defer rows.Close()
 	var out []checkup.EvidenceEvent
@@ -278,11 +318,11 @@ func (s *Store) loadCheckupEvidence(ctx context.Context) ([]checkup.EvidenceEven
 			weight, length, head sql.NullInt64
 		)
 		if err := rows.Scan(&ev.EventID, &ev.Kind, &occurred, &vaccine, &doseNo, &weight, &length, &head); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan checkup evidence: %w", err)
 		}
 		t, err := parseTime(occurred)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parse checkup evidence occurred_at %q: %w", occurred, err)
 		}
 		ev.OccurredAt = t.In(s.loc)
 		if ev.Kind == string(domain.KindImmunization) {
@@ -306,5 +346,8 @@ func (s *Store) loadCheckupEvidence(ctx context.Context) ([]checkup.EvidenceEven
 		}
 		out = append(out, ev)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate checkup evidence: %w", err)
+	}
+	return out, nil
 }

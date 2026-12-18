@@ -633,12 +633,12 @@ func (s *Store) loadDetail(ctx context.Context, ev *Event) error {
 		ev.Immunization = &im
 	case domain.KindMilestone:
 		var (
-			m              Milestone
-			achieved, note sql.NullString
+			m        Milestone
+			achieved sql.NullString
 		)
 		err := s.db.QueryRowContext(ctx,
-			`SELECT milestone_code, observed_by, achieved_at, COALESCE(note, '') FROM milestone WHERE event_id = ?`, ev.EventID).
-			Scan(&m.MilestoneCode, &m.ObservedBy, &achieved, &note)
+			`SELECT milestone_code, observed_by, achieved_at FROM milestone WHERE event_id = ?`, ev.EventID).
+			Scan(&m.MilestoneCode, &m.ObservedBy, &achieved)
 		if err != nil {
 			return fmt.Errorf("load milestone %s: %w", ev.EventID, err)
 		}
