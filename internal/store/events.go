@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/domain"
+	"github.com/afdalwahyu/newborn-tracker/internal/domain"
 )
 
 // RecordedBy identifies the parent who recorded (or last corrected) an event.

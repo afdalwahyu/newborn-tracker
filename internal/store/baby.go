@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/domain"
+	"github.com/afdalwahyu/newborn-tracker/internal/domain"
 )
 
 // Baby is the (single) newborn profile.

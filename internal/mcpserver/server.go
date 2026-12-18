@@ -17,10 +17,10 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/afdalwahyu/baby-tracker/internal/config"
-	"github.com/afdalwahyu/baby-tracker/internal/domain"
-	"github.com/afdalwahyu/baby-tracker/internal/identity"
-	"github.com/afdalwahyu/baby-tracker/internal/store"
+	"github.com/afdalwahyu/newborn-tracker/internal/config"
+	"github.com/afdalwahyu/newborn-tracker/internal/domain"
+	"github.com/afdalwahyu/newborn-tracker/internal/identity"
+	"github.com/afdalwahyu/newborn-tracker/internal/store"
 )
 
 // Version is the MCP implementation version reported to clients.

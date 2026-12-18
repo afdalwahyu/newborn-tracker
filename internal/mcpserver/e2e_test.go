@@ -18,7 +18,7 @@ import (
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/afdalwahyu/baby-tracker/internal/identity"
+	"github.com/afdalwahyu/newborn-tracker/internal/identity"
 )
 
 const testSecret = "e2e-secret-0123456789abcdef"
@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 	dbDir = dir
 	binaryPath = filepath.Join(dir, "newborn")
 
-	build := exec.Command("go", "build", "-o", binaryPath, "github.com/afdalwahyu/baby-tracker/cmd/newborn")
+	build := exec.Command("go", "build", "-o", binaryPath, "github.com/afdalwahyu/newborn-tracker/cmd/newborn")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build failed: %v\n%s\n", err, out)
