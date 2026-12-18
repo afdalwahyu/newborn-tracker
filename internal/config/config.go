@@ -102,7 +102,7 @@ func Load() (*Config, error) {
 
 // parseParents accepts a JSON array, e.g.
 //
-//	[{"wa_id":"628111@s.whatsapp.net","display_name":"Afdal","role":"father"}]
+//	[{"wa_id":"628111@s.whatsapp.net","display_name":"Parent One","role":"father"}]
 //
 // The role is optional and defaults to "parent"; it must be mother, father or
 // parent.

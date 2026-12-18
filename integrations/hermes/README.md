@@ -1,31 +1,97 @@
-# Hermes integration
+# Hermes adapter example
 
-The identity adapter plugin lives in the **agent's** plugin tree, not here:
+Hermes is **one example** of a signed-mode host, not a requirement. The tracker
+works with any MCP-capable host; see [`../../docs/INTEGRATIONS.md`](../../docs/INTEGRATIONS.md).
+
+Hermes supports stdio MCP servers (`command` + `args`) and a `pre_tool_call`
+plugin hook that can return `{"action": "modify", "args": {...}}`. A signed-mode
+adapter uses that hook to inject the `_identity` envelope before the tool
+executes. A trusted gateway binds the real sender of each inbound message into
+request-scoped session environment variables before the model runs, for example:
 
 ```
-/root/hermes-evolution/plugins/newborn_identity/     # canonical, git-tracked
-~/.hermes/plugins/newborn_identity                   # live path (symlinked tree)
+HERMES_SESSION_ACTOR_ID
+HERMES_SESSION_ACTOR_NAME
+HERMES_SESSION_CHAT_ID
+HERMES_SESSION_CHAT_TYPE
+HERMES_SESSION_MESSAGE_ID
+HERMES_SESSION_PLATFORM
 ```
 
-It is there because `~/.hermes/plugins` is a symlink into the evolution repo, so a
-second copy inside this project would be exactly the drift that layout exists to
-prevent. Its unit tests run from that directory:
+The adapter plugin, installed in the host's plugin tree, reads those trusted
+values on every `pre_tool_call`, builds the v1 envelope, signs it with
+`NEWBORN_IDENTITY_SECRET` and overwrites any `_identity` argument. The model
+never sees the secret and has no tool argument that names a sender. The plugin
+itself is deployment-specific and is not bundled in this repository.
 
-```bash
-cd /root/hermes-evolution/plugins/newborn_identity
-PYTHONPATH=/root/.hermes/hermes-agent python3 test_plugin.py
+## Auth modes
+
+* **Signed mode** needs this adapter/plugin: the plugin mints `_identity` for
+  every call. Without it, calls are rejected as `unauthenticated`.
+* **Local mode** (`NEWBORN_AUTH_MODE=local`) needs no plugin or secret. Any MCP
+  client that can run the stdio command may call the tools as the single
+  configured local parent. Use it only on a single trusted host.
+
+## MCP server entry
+
+Add to `~/.hermes/config.yaml` (paths and plugin names are examples):
+
+```yaml
+mcp_servers:
+  newborn-tracker:
+    command: docker
+    args: ["exec", "-i", "newborn-tracker", "/app/newborn", "mcp"]
+    enabled: true
 ```
 
-This directory documents how the two sides fit together:
+`docker exec` inherits the container's environment, so `NEWBORN_*` values come
+from the container's `.env`; nothing secret needs to be repeated in the host
+config for the tracker side. If `docker` is not on the gateway's `PATH`, use its
+absolute path.
 
-* `../../docs/HERMES.md` — Phase 0 findings, the MCP stdio decision, the identity
-  protocol, config snippets and the post-restart verification checklist.
-* `mcp-server.yaml` — the `mcp_servers` block that is registered in
-  `~/.hermes/config.yaml` (`hermes mcp add` writes it).
+## Adapter plugin entry
 
-Protocol summary: the plugin signs
-`v1\n<actor_wa_id>\n<actor_name>\n<chat_id>\n<chat_type>\n<message_id>\n<issued_at>`
-with HMAC-SHA256 using `NEWBORN_IDENTITY_SECRET`, injects the envelope as
-`_identity` through `pre_tool_call {"action": "modify"}`, and the tracker verifies
-it before resolving the sender to a parent. The model never sees the secret and has
-no tool argument that names a sender.
+Enable the identity adapter and give it the same secret as the container,
+preferably by variable reference rather than a literal:
+
+```yaml
+plugins:
+  enabled:
+    - newborn_identity
+  entries:
+    newborn_identity:
+      env:
+        NEWBORN_IDENTITY_SECRET: ${NEWBORN_IDENTITY_SECRET}
+```
+
+The plugin's `pre_tool_call` hook reads the trusted session values above and
+injects the signed `_identity`:
+
+```
+v1
+<actor_wa_id>
+<actor_name>
+<chat_id>
+<chat_type>
+<message_id>
+<issued_at>
+```
+
+signed with HMAC-SHA256 using `NEWBORN_IDENTITY_SECRET`. The tracker verifies the
+signature and freshness before resolving the sender to a parent.
+
+## Applying and verifying
+
+Plugin hooks usually go live when the plugin is enabled; MCP tool registration is
+bound per session, so start a new session or reload MCP tools after adding the
+server. Then:
+
+1. Confirm the host lists the newborn-tracker tools.
+2. Ask a parent in chat to record an event; confirm one row is attributed to
+   that sender.
+3. Confirm a call without identity is rejected as `unauthenticated` and a
+   non-parent is rejected as `unauthorized_sender`.
+4. Confirm a retried identical call returns `duplicate: true`.
+
+See [`../../docs/INTEGRATIONS.md`](../../docs/INTEGRATIONS.md) for the full
+envelope spec, adapter contract and checklist.

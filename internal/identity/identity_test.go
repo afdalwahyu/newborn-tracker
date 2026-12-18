@@ -14,7 +14,7 @@ func validEnvelope(at time.Time) Envelope {
 	return Envelope{
 		Version:   EnvelopeVersion,
 		ActorWaID: "628111@s.whatsapp.net",
-		ActorName: "Afdal",
+		ActorName: "Parent One",
 		ChatID:    "1203634@g.us",
 		ChatType:  "group",
 		MessageID: "MSG-1",
@@ -116,15 +116,14 @@ func TestVerifyRequiresSecret(t *testing.T) {
 	}
 }
 
-// The adapter plugin in integrations/hermes/newborn_identity signs the same
-// canonical string; this golden value pins the format so a change there breaks
-// loudly here.
+// Gateway adapters sign the same canonical string; this golden value pins the
+// format so a change on either side breaks loudly here.
 func TestCanonicalFormat(t *testing.T) {
 	env := Envelope{
-		Version: 1, ActorWaID: "628111@s.whatsapp.net", ActorName: "Afdal",
+		Version: 1, ActorWaID: "628111@s.whatsapp.net", ActorName: "Parent One",
 		ChatID: "120@g.us", ChatType: "group", MessageID: "ABC", IssuedAt: 1732254000,
 	}
-	want := "v1\n628111@s.whatsapp.net\nAfdal\n120@g.us\ngroup\nABC\n1732254000"
+	want := "v1\n628111@s.whatsapp.net\nParent One\n120@g.us\ngroup\nABC\n1732254000"
 	if got := env.Canonical(); got != want {
 		t.Fatalf("canonical string changed:\n got %q\nwant %q", got, want)
 	}

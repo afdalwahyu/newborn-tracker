@@ -1,13 +1,12 @@
-// Package identity verifies the authenticated caller envelope that the Hermes
-// identity adapter injects into every tracker tool call.
+// Package identity verifies the authenticated caller envelope that a trusted
+// gateway identity adapter injects into every tracker tool call.
 //
 // Why this exists: MCP tools receive only their arguments, so a sender id passed
 // as a normal parameter would be model-controlled and forgeable — a group member
-// could claim to be a parent. Hermes exposes the trusted WhatsApp sender
-// (HERMES_SESSION_ACTOR_ID) to plugins; our plugin signs that identity with a
-// shared secret and the tracker verifies the signature here. The model can copy
-// an old envelope, but cannot mint one, and a short validity window bounds
-// replays.
+// could claim to be a parent. A trusted gateway adapter binds the authenticated
+// chat sender and signs that identity with a shared secret; the tracker verifies
+// the signature here. The model can copy an old envelope, but cannot mint one,
+// and a short validity window bounds replays.
 package identity
 
 import (
@@ -45,8 +44,8 @@ type Envelope struct {
 	Signature string `json:"sig"`
 }
 
-// Canonical returns the exact byte string that is signed. The adapter plugin must
-// produce byte-identical output; see integrations/hermes/newborn_identity.
+// Canonical returns the exact byte string that is signed. The gateway adapter
+// must produce byte-identical output; see docs/INTEGRATIONS.md.
 func (e Envelope) Canonical() string {
 	return strings.Join([]string{
 		"v" + strconv.Itoa(e.Version),

@@ -1,12 +1,14 @@
 # Newborn Tracker
 
 A small, boring-on-purpose tracker for one newborn, shared by two parents over
-WhatsApp. An MCP-capable host is the chat surface; this service is the record.
+WhatsApp. Any MCP-capable chat host or gateway adapter can be the chat surface;
+this service is the record.
 
 * Go, one binary, ~25 MB RSS idle
 * SQLite (WAL) with versioned SQL migrations
-* MCP server over stdio — launched by an agent (the Hermes adapter is included) or
-  by any MCP client with `NEWBORN_AUTH_MODE=local`
+* MCP server over stdio — launched by an MCP host/agent or gateway adapter
+  (example configs in `integrations/`) or by any MCP client with
+  `NEWBORN_AUTH_MODE=local`
 * Docker Compose on an internal network, no published ports
 * Household timezone `Asia/Jakarta` by default
 * Records feeding, diapers and growth measurements; answers daily summaries and
@@ -30,8 +32,9 @@ Pick an auth mode first:
   a script) can call the tools; no plugin or secret needed. Set
   `NEWBORN_AUTH_MODE=local` and one or more parents in `NEWBORN_PARENTS`.
 * **`signed`** (default) — every call carries an HMAC-signed `_identity` injected
-  by an adapter from the trusted chat session. Use this when several people reach
-  the model, e.g. a family WhatsApp group. See `integrations/hermes/`.
+  by a trusted gateway adapter from the authenticated chat session. Use this when
+  several people reach the model, e.g. a family WhatsApp group. See
+  `docs/INTEGRATIONS.md` and the example adapters in `integrations/`.
 
 ```bash
 git clone <this repo> newborn-tracker && cd newborn-tracker/deploy
@@ -71,28 +74,29 @@ Then connect an MCP client (the container's own `.env` is what the process reads
 }
 ```
 
-Wire it into Hermes as in **[docs/HERMES.md](docs/HERMES.md)** for the signed adapter.
+See **[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md)** for the identity envelope,
+adapter contract and example host configs under `integrations/`.
 
 ---
 
 ## How it fits together
 
 ```
-WhatsApp ──► Hermes gateway ──► model ──► MCP tool call
-                  │                          │
-                  │ trusted sender, chat,    │ _identity envelope (HMAC)
-                  │ message id (contextvars) │ injected by the newborn_identity plugin
-                  ▼                          ▼
-           pre_tool_call hook ──────► docker exec -i newborn-tracker /app/newborn mcp
-                                              │
-                                              ▼
-                                       SQLite WAL  +  /backup/*.db snapshots
+Chat platform ──► gateway/adapter ──► MCP host/agent ──► model ──► MCP tool call
+                      │                                             │
+                      │ trusted sender, chat, message id            │ _identity envelope (HMAC)
+                      │ bound by the gateway                        │ injected by a trusted adapter
+                      ▼                                             ▼
+              pre-tool hook / request modification ──► docker exec -i newborn-tracker /app/newborn mcp
+                                                                  │
+                                                                  ▼
+                                                           SQLite WAL  +  /backup/*.db snapshots
 ```
 
-The model never learns the signing secret and never chooses who it is: the plugin
-overwrites identity on every call, and the tracker verifies the signature. A signed
-envelope for a non-parent resolves to `unauthorized_sender`, for reads as well as
-writes.
+The model never learns the signing secret and never chooses who it is: the
+trusted adapter overwrites identity on every call, and the tracker verifies the
+signature. A signed envelope for a non-parent resolves to `unauthorized_sender`,
+for reads as well as writes.
 
 ---
 
@@ -222,15 +226,16 @@ make build         # ./bin/newborn for the host architecture
 make compose-up    # deploy/docker compose up -d --build
 ```
 
-Both Go and Python tests exist:
+Both Go tests and a Python smoke client exist:
 
 ```bash
-python3 integrations/hermes/newborn_identity/test_plugin.py   # inside the Hermes venv
+python3 -m py_compile scripts/smoke.py
 ```
 
-The Go tests need no container: `go test ./...` builds a temp binary, starts it over
-stdio and drives it with the MCP client, exercising authentication, validation,
-idempotency, corrections and summaries end to end.
+`scripts/smoke.py` talks MCP over stdio through `docker exec` against a running
+container. The Go tests need no container: `go test ./...` builds a temp binary,
+starts it over stdio and drives it with the MCP client, exercising authentication,
+validation, idempotency, corrections and summaries end to end.
 
 ## Operations
 
@@ -261,8 +266,8 @@ internal/backup/            VACUUM INTO snapshots, verification, pruning
 internal/httpapi/           loopback health endpoints (no data)
 internal/config/            env parsing with defaults
 deploy/                     Dockerfile, docker-compose.yml, .env.example
-integrations/hermes/        identity adapter plugin + its tests
-docs/                       HERMES.md, BACKUP.md, EXAMPLES.md
+integrations/               example host configs and adapters (generic, Claude, ChatGPT/Codex, Hermes)
+docs/                       INTEGRATIONS.md, BACKUP.md, EXAMPLES.md
 scripts/                    backup.sh, restore.sh
 ```
 

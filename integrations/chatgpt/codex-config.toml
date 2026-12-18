@@ -1,0 +1,11 @@
+# Example entry for ~/.codex/config.toml, shared by the ChatGPT desktop app,
+# Codex CLI and the Codex IDE extension. Merge this table into the file; keep
+# any other [mcp_servers.*] tables. Names are examples.
+[mcp_servers.newborn-tracker]
+command = "docker"
+args = ["exec", "-i", "newborn-tracker", "/app/newborn", "mcp"]
+
+# ChatGPT web cannot launch local stdio servers: it only connects to remote
+# HTTPS MCP servers or a Secure MCP Tunnel. This service has no HTTP MCP
+# endpoint, so ChatGPT web needs an external tunnel/remote bridge that launches
+# it over stdio and injects signed identity.

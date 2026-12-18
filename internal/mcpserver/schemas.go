@@ -13,7 +13,7 @@ package mcpserver
 // TestSchemasAreValidJSON guards it.
 const identitySchema = `"_identity": {
     "type": "object",
-    "description": "Injected by the Hermes identity adapter from the trusted WhatsApp session. Never set this yourself — the tracker verifies its HMAC signature and rejects calls without a valid one.",
+    "description": "Injected by a trusted gateway identity adapter from the authenticated chat session. Never set this yourself — the tracker verifies its HMAC signature and rejects calls without a valid one.",
     "properties": {
       "v": {"type": "integer"},
       "actor_wa_id": {"type": "string"},
@@ -358,7 +358,7 @@ Rules that matter:
 - amount_ml null = an amount was given but is unknown. Omit amounts entirely when no bottle/spoon feed happened.
 - Report each feeding once, as one call. If the parent reports a feed and a diaper in one message, call record_feeding and record_diaper separately.
 
-The speaker is identified by the signed envelope injected by Hermes; do not pass a sender id.
+The speaker is identified by the signed envelope injected by a trusted gateway adapter; do not pass a sender id.
 
 One message may report several events — "BAB jam 00.30, terus BAK jam 03.10" — so call the tool once per event, each with its own occurred_at. Dedupe is per event content: an identical call repeated from the same message returns the original event with duplicate=true, while a different event from the same message is stored as its own row.`
 

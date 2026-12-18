@@ -49,7 +49,7 @@ func buildV3(t *testing.T, path string) {
 		delivery_mode, revision, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
 		"baby1", "Alta", "2026-11-18T14:40:00.000Z", 3100, 490, 269, "cesarean", 1, ts, ts)
 	mustExec(`INSERT INTO parents (id, wa_id, alt_wa_ids, display_name, role, active, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?)`, "parent1", "628111@s.whatsapp.net", "[]", "Afdal", "father", 1, ts, ts)
+		VALUES (?,?,?,?,?,?,?,?)`, "parent1", "628111@s.whatsapp.net", "[]", "Parent One", "father", 1, ts, ts)
 
 	// Event 1: feeding with one amount and a revision.
 	mustExec(`INSERT INTO events (id, baby_id, kind, occurred_at, recorded_at, recorded_by, source_chat_id,
@@ -337,8 +337,8 @@ func TestParentDeactivationSurvivesReseed(t *testing.T) {
 	}
 	// Simulate the next process start.
 	if _, err := st.UpsertParents(ctx, []store.ParentSeed{
-		{WaID: "628111@s.whatsapp.net", DisplayName: "Afdal", Role: "father"},
-		{WaID: wa, DisplayName: "Rizka", Role: "mother", AltWaIDs: []string{"100000000000002@lid"}},
+		{WaID: "628111@s.whatsapp.net", DisplayName: "Parent One", Role: "father"},
+		{WaID: wa, DisplayName: "Parent Two", Role: "mother", AltWaIDs: []string{"100000000000002@lid"}},
 	}); err != nil {
 		t.Fatalf("reseed: %v", err)
 	}

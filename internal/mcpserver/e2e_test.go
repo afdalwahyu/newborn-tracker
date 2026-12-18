@@ -1,8 +1,8 @@
 package mcpserver_test
 
-// End-to-end tests: they build the real binary, launch it exactly as the Hermes
-// gateway does (`newborn mcp` over stdio) and speak MCP to it. Nothing is stubbed,
-// so schema validation, authentication and SQLite all run for real.
+// End-to-end tests: they build the real binary, launch it as an MCP host does
+// (`newborn mcp` over stdio) and speak MCP to it. Nothing is stubbed, so schema
+// validation, authentication and SQLite all run for real.
 
 import (
 	"context"
@@ -62,8 +62,8 @@ func serverEnv(t *testing.T) []string {
 		"NEWBORN_TZ=Asia/Jakarta",
 		"NEWBORN_IDENTITY_SECRET="+testSecret,
 		"NEWBORN_IDENTITY_MAX_SKEW=5m",
-		"NEWBORN_PARENTS="+`[{"wa_id":"628111@s.whatsapp.net","display_name":"Afdal","role":"father"},`+
-			`{"wa_id":"628222@s.whatsapp.net","display_name":"Rizka","role":"mother"}]`,
+		"NEWBORN_PARENTS="+`[{"wa_id":"628111@s.whatsapp.net","display_name":"Parent One","role":"father"},`+
+			`{"wa_id":"628222@s.whatsapp.net","display_name":"Parent Two","role":"mother"}]`,
 		"NEWBORN_LOG_LEVEL=error",
 	)
 }
@@ -228,7 +228,7 @@ func TestForgedSignatureIsRejected(t *testing.T) {
 	seedProfile(t)
 	c := newClient(t)
 
-	env := envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-FORGE")
+	env := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-FORGE")
 	env["sig"] = strings.Repeat("0", 64)
 
 	res := call(t, c, "record_diaper", map[string]any{
@@ -274,7 +274,7 @@ func TestFatherAndMotherShareRecordsWithAttribution(t *testing.T) {
 	seedProfile(t)
 	c := newClient(t)
 
-	father := envelope("628111@s.whatsapp.net", "Afdal", "120@g.us", "group", "MSG-F1")
+	father := envelope("628111@s.whatsapp.net", "Parent One", "120@g.us", "group", "MSG-F1")
 	feedArgs := map[string]any{
 		"mode":             "breastfeeding",
 		"breast_side":      "left",
@@ -300,12 +300,12 @@ func TestFatherAndMotherShareRecordsWithAttribution(t *testing.T) {
 		t.Fatal("replaying the same message created a second feeding")
 	}
 
-	mother := envelope("628222@s.whatsapp.net", "Rizka", "120@g.us", "group", "MSG-M1")
+	mother := envelope("628222@s.whatsapp.net", "Parent Two", "120@g.us", "group", "MSG-M1")
 	diaper := dataOf(t, call(t, c, "record_diaper", map[string]any{
 		"classification": "wet", "_identity": mother,
 	}))
-	if got := diaper["event"].(map[string]any)["recorded_by"].(map[string]any)["display_name"]; got != "Rizka" {
-		t.Fatalf("diaper attributed to %v, want Rizka", got)
+	if got := diaper["event"].(map[string]any)["recorded_by"].(map[string]any)["display_name"]; got != "Parent Two" {
+		t.Fatalf("diaper attributed to %v, want Parent Two", got)
 	}
 
 	// Both parents read the same day.
@@ -337,7 +337,7 @@ func TestEffectiveTransferWithoutObservationIsRejected(t *testing.T) {
 		"mode":            "breastfeeding",
 		"duration_min":    20,
 		"transfer_status": "effective",
-		"_identity":       envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-OBS"),
+		"_identity":       envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-OBS"),
 	})
 	e := errorOf(t, res)
 	if e["code"] != "invalid_argument" || e["field"] != "transfer_status" {
@@ -352,7 +352,7 @@ func TestUnknownAmountStaysUnknownThroughSummary(t *testing.T) {
 	seedProfile(t)
 	c := newClient(t)
 	today := time.Now().In(mustJakarta(t)).Format("2006-01-02")
-	who := envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-AMT")
+	who := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-AMT")
 
 	dataOf(t, call(t, c, "record_feeding", map[string]any{
 		"mode": "bottle",
@@ -384,7 +384,7 @@ func TestUnknownAmountStaysUnknownThroughSummary(t *testing.T) {
 func TestCorrectionIsAuditable(t *testing.T) {
 	seedProfile(t)
 	c := newClient(t)
-	who := envelope("628111@s.whatsapp.net", "Afdal", "120@g.us", "group", "MSG-COR1")
+	who := envelope("628111@s.whatsapp.net", "Parent One", "120@g.us", "group", "MSG-COR1")
 
 	created := dataOf(t, call(t, c, "record_feeding", map[string]any{
 		"mode":      "bottle",
@@ -393,7 +393,7 @@ func TestCorrectionIsAuditable(t *testing.T) {
 	}))
 	eventID := created["event"].(map[string]any)["event_id"].(string)
 
-	corrector := envelope("628222@s.whatsapp.net", "Rizka", "120@g.us", "group", "MSG-COR2")
+	corrector := envelope("628222@s.whatsapp.net", "Parent Two", "120@g.us", "group", "MSG-COR2")
 	fixed := dataOf(t, call(t, c, "correct_event", map[string]any{
 		"event_id": eventID,
 		"reason":   "bottle was actually 45ml, I typed 30",
@@ -415,7 +415,7 @@ func TestCorrectionIsAuditable(t *testing.T) {
 	if len(history) != 1 {
 		t.Fatalf("expected 1 revision entry, got %d", len(history))
 	}
-	if history[0].(map[string]any)["changed_by_name"] != "Rizka" {
+	if history[0].(map[string]any)["changed_by_name"] != "Parent Two" {
 		t.Fatalf("correction not attributed: %#v", history[0])
 	}
 }
@@ -423,7 +423,7 @@ func TestCorrectionIsAuditable(t *testing.T) {
 func TestHistoricalQueryReturnsRealRows(t *testing.T) {
 	seedProfile(t)
 	c := newClient(t)
-	who := envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-H1")
+	who := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-H1")
 
 	yesterday := time.Now().In(mustJakarta(t)).AddDate(0, 0, -1).Format("2006-01-02")
 	dataOf(t, call(t, c, "record_feeding", map[string]any{
@@ -454,8 +454,8 @@ func TestBabyProfileIsShared(t *testing.T) {
 	seedProfile(t)
 	c := newClient(t)
 	for _, who := range []map[string]any{
-		envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-P1"),
-		envelope("628222@s.whatsapp.net", "Rizka", "dm-2", "dm", "MSG-P2"),
+		envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-P1"),
+		envelope("628222@s.whatsapp.net", "Parent Two", "dm-2", "dm", "MSG-P2"),
 	} {
 		out := dataOf(t, call(t, c, "get_baby_profile", map[string]any{"_identity": who}))
 		profile := out["profile"].(map[string]any)
@@ -475,7 +475,7 @@ func TestBabyProfileIsShared(t *testing.T) {
 func TestMeasurementRecordedAndCorrected(t *testing.T) {
 	seedProfile(t)
 	c := newClient(t)
-	who := envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-M1")
+	who := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-M1")
 
 	created := dataOf(t, call(t, c, "record_measurement", map[string]any{
 		"weight_g":    4320,
@@ -505,7 +505,7 @@ func TestMeasurementRecordedAndCorrected(t *testing.T) {
 		"event_id":    eventID,
 		"reason":      "timbangan salah baca",
 		"measurement": map[string]any{"weight_g": 4325, "length_mm": 540},
-		"_identity":   envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-M2"),
+		"_identity":   envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-M2"),
 	}))
 	rev := corr["event"].(map[string]any)
 	if rev["revision"].(float64) != 2 {
@@ -552,7 +552,7 @@ func TestLocalAuthModeNeedsNoEnvelope(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("expected 1 event, got %d", len(events))
 	}
-	if events[0].(map[string]any)["recorded_by"].(map[string]any)["display_name"] != "Afdal" {
+	if events[0].(map[string]any)["recorded_by"].(map[string]any)["display_name"] != "Parent One" {
 		t.Fatalf("local actor must be the first parent: %#v", events[0])
 	}
 }
@@ -563,7 +563,7 @@ func TestLocalAuthModeNeedsNoEnvelope(t *testing.T) {
 func TestRecordImmunizationAndStatus(t *testing.T) {
 	seedProfile(t)
 	c := newClient(t)
-	who := envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-IMM1")
+	who := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-IMM1")
 
 	args := map[string]any{
 		"vaccine_code": "hepb",
@@ -669,12 +669,12 @@ func TestAssessGrowthAndChart(t *testing.T) {
 	res := call(t, c, "record_measurement", map[string]any{
 		"weight_g": 4500, "length_mm": 550, "head_circumference_mm": 380,
 		"occurred_at": "2026-12-10 09:00",
-		"_identity":   envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-GROW1"),
+		"_identity":   envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-GROW1"),
 	})
 	dataOf(t, res)
 
 	data := dataOf(t, call(t, c, "assess_growth", map[string]any{
-		"_identity": envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-GROW2"),
+		"_identity": envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-GROW2"),
 	}))
 	as, ok := data["assessment"].(map[string]any)
 	if !ok {
@@ -703,7 +703,7 @@ func TestAssessGrowthAndChart(t *testing.T) {
 
 	chart := dataOf(t, call(t, c, "get_growth_chart", map[string]any{
 		"indicator": "weight",
-		"_identity": envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-GROW3"),
+		"_identity": envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-GROW3"),
 	}))
 	if chart["available"] != true {
 		t.Fatalf("chart unavailable: %#v", chart)
@@ -727,7 +727,7 @@ func TestGrowthChartRefusesWithoutSex(t *testing.T) {
 	}
 	c := newClientWithEnv(t, env)
 	chart := dataOf(t, call(t, c, "get_growth_chart", map[string]any{
-		"_identity": envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-GROW4"),
+		"_identity": envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-GROW4"),
 	}))
 	if chart["available"] != false {
 		t.Fatalf("chart should be unavailable without sex: %#v", chart)

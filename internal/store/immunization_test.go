@@ -13,7 +13,7 @@ import (
 )
 
 // newStoreForBirth is newStore with a chosen birth time, so schedule fixtures
-// (Ezhar, a late toddler) do not depend on the default Alta profile.
+// (TestBaby, a late toddler) do not depend on the default Alta profile.
 func newStoreForBirth(t *testing.T, birth time.Time) *store.Store {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
@@ -28,12 +28,12 @@ func newStoreForBirth(t *testing.T, birth time.Time) *store.Store {
 	}
 	t.Cleanup(func() { st.Close() })
 	if _, err := st.UpsertParents(context.Background(), []store.ParentSeed{
-		{WaID: "628111@s.whatsapp.net", DisplayName: "Afdal", Role: "father"},
-		{WaID: "628222@s.whatsapp.net", DisplayName: "Rizka", Role: "mother"},
+		{WaID: "628111@s.whatsapp.net", DisplayName: "Parent One", Role: "father"},
+		{WaID: "628222@s.whatsapp.net", DisplayName: "Parent Two", Role: "mother"},
 	}); err != nil {
 		t.Fatalf("seed parents: %v", err)
 	}
-	name := "Ezhar"
+	name := "TestBaby"
 	if _, err := st.CreateBaby(context.Background(), domain.BabyInput{Name: &name, BirthAt: &birth}, nil); err != nil {
 		t.Fatalf("create baby: %v", err)
 	}
@@ -300,9 +300,9 @@ func fmtIntPtr(p *int) string {
 	return itoa(*p)
 }
 
-// TestEzharScheduleFixture pins the phase 2 acceptance fixture: birth
+// TestTestBabyScheduleFixture pins the phase 2 acceptance fixture: birth
 // 2026-11-21T12:57+07:00, schedule evaluated on 2026-12-18.
-func TestEzharScheduleFixture(t *testing.T) {
+func TestTestBabyScheduleFixture(t *testing.T) {
 	birth := time.Date(2026, 11, 21, 12, 57, 0, 0, jakarta)
 	st := newStoreForBirth(t, birth)
 	asOf := time.Date(2026, 12, 18, 12, 0, 0, 0, jakarta)
@@ -565,7 +565,7 @@ func TestCorrectAndVoidImmunization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(revs) != 1 || revs[0].ChangedByName != "Rizka" || !strings.Contains(string(revs[0].Before), "Puskesmas") ||
+	if len(revs) != 1 || revs[0].ChangedByName != "Parent Two" || !strings.Contains(string(revs[0].Before), "Puskesmas") ||
 		!strings.Contains(string(revs[0].After), "Posyandu Melati") {
 		t.Fatalf("revision history wrong: %+v", revs)
 	}

@@ -1,7 +1,7 @@
 // Command newborn is the whole tracker service: one binary, several modes.
 //
 //	newborn serve       long-running container process: health endpoint + periodic backups
-//	newborn mcp         MCP server over stdio (launched per session by Hermes via docker exec)
+//	newborn mcp         MCP server over stdio (launched per session by an MCP host via docker exec)
 //	newborn migrate     apply pending migrations and exit
 //	newborn backup      write and verify one snapshot now (--list to show them)
 //	newborn healthcheck liveness probe used by the container healthcheck
@@ -89,7 +89,7 @@ usage: newborn <command>
 
 commands:
   serve                     run the container service (health + backups)
-  mcp                       serve MCP over stdio (invoked by the Hermes gateway)
+  mcp                       serve MCP over stdio (invoked by an MCP host or gateway adapter)
   migrate                   apply pending database migrations
   backup [--list]           create one verified snapshot, or list snapshots
   export --format json|csv  export the baby profile and events (read-only)
