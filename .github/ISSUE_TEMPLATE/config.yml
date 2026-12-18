@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: README — setup, auth modes, CLI
+    url: https://github.com/afdalwahyu/newborn-tracker/blob/main/README.md
+    about: Install, configuration, tools and operations.
+  - name: Reference data and sources
+    url: https://github.com/afdalwahyu/newborn-tracker/blob/main/docs/REFERENCES.md
+    about: Provenance, reuse terms and the procedure for updating reference data.
+  - name: Integrations and identity
+    url: https://github.com/afdalwahyu/newborn-tracker/blob/main/docs/INTEGRATIONS.md
+    about: Auth modes, the signed _identity envelope and the adapter contract.
+  - name: Security policy
+    url: https://github.com/afdalwahyu/newborn-tracker/blob/main/SECURITY.md
+    about: Report a vulnerability privately, not in a public issue.

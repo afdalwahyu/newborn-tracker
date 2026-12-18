@@ -1,0 +1,90 @@
+name: Reference data correction
+description: A seeded immunisation, milestone, checkup, guidance or growth row is wrong or out of date.
+title: "reference data: "
+labels: ["reference-data"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Seeded rows are a dated snapshot (researched 2026-12-18) and the migrations are the authoritative seed. Applied migrations are immutable: a correction becomes a new numbered migration, not an edit to an old one. This issue is for reporting the row and the source; a PR with the migration and test can follow.
+
+        Do not include personal or baby data.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which layer or table the row belongs to.
+      options:
+        - Immunisation schedule (ref_schedule_version / ref_vaccine_dose / ref_catchup_rule)
+        - Milestone (ref_milestone)
+        - Checkup (ref_checkup)
+        - Guidance (ref_guidance)
+        - Growth (WHO LMS tables / internal/growthdata)
+        - Other reference data
+    validations:
+      required: true
+  - type: input
+    id: row
+    attributes:
+      label: Row or identifier
+      description: Code, source_ref, or the migration that seeded it (for example `kemenkes_2024_amended_2026` dose 0, `bf_3_5d`, a `cdc2022` item code, migration `0007` / `0008` / `0009`).
+      placeholder: "ref_milestone code cdc2022:..., migration 0007"
+    validations:
+      required: true
+  - type: textarea
+    id: current-text
+    attributes:
+      label: Current text or value
+      description: Quote the row as seeded today (English or the source's own language), including status labels or notes if those are the problem.
+      placeholder: "..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposed-correction
+    attributes:
+      label: Proposed correction
+      description: What the row should say or contain, in the source's own language. Keep verbatim source text separate from tracker translations.
+      placeholder: "..."
+    validations:
+      required: true
+  - type: input
+    id: source-url
+    attributes:
+      label: Source URL
+      description: The official document or page that supports the change.
+      placeholder: "https://..."
+    validations:
+      required: true
+  - type: input
+    id: retrieved-date
+    attributes:
+      label: Retrieval date
+      description: Date you retrieved the source, YYYY-MM-DD. This becomes the row's retrieved_at.
+      placeholder: "2026-12-19"
+    validations:
+      required: true
+  - type: input
+    id: authority
+    attributes:
+      label: Country and authority
+      description: Publisher and jurisdiction, e.g. Kemenkes RI (Indonesia), IDAI, CDC (US), AAP (US), WHO.
+      placeholder: "Kemenkes RI, Indonesia"
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional context
+      description: Matching report under `research/` (indonesia-guidelines.md, us-cdc-aap.md, who-growth-and-feeding.md), whether docs/REFERENCES.md needs an update, and anything you could not verify.
+      placeholder: "research/indonesia-guidelines.md section ..."
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I understand applied migrations are immutable and a correction would be applied in a new numbered migration with a test.
+          required: true
+        - label: This issue contains no personal or baby data.
+          required: true

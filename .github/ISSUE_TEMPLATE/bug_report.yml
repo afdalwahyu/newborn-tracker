@@ -1,0 +1,87 @@
+name: Bug report
+description: Something in the tracker behaves differently from what the docs or tool descriptions say.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Do not paste real baby or family data, names, WhatsApp JIDs, chat or message ids, database files or backups. Replace them with placeholders such as `628111111111@s.whatsapp.net`.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The behaviour you observed, including the tool or CLI command and its output.
+      placeholder: "get_daily_summary returned ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What you expected instead, and why (README, docs, or a tool description).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal sequence. Synthetic values are fine.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `docker exec newborn-tracker /app/newborn version` (or `./bin/newborn version`).
+      placeholder: "1.4.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment
+      options:
+        - Docker Compose (deploy/docker-compose.yml)
+        - Local build (make build)
+        - Other / custom
+    validations:
+      required: true
+  - type: dropdown
+    id: auth-mode
+    attributes:
+      label: Auth mode
+      options:
+        - signed
+        - local
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "`docker logs --tail 100 newborn-tracker`. JSON lines from a run; redact baby data and identifiers before posting."
+      render: json
+      placeholder: |
+        {"time":"...","level":"INFO","msg":"...","tool":"...","outcome":"..."}
+    validations:
+      required: false
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS and architecture, Docker/container version, MCP host/client and version, Go version if built locally, timezone.
+      placeholder: "Debian 12 x86_64, Docker 27, Claude Desktop 1.x, NEWBORN_TZ=Asia/Jakarta"
+    validations:
+      required: true
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Data check
+      options:
+        - label: I removed real baby/family data, identifiers, database files and backups from this issue.
+          required: true

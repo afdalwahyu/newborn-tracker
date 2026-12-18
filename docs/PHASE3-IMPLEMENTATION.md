@@ -1,6 +1,6 @@
 # Phase 3 implementation note — milestones, checkups, guidance
 
-Schema 9, version 1.4.3, 16 MCP tools (11 existing unchanged + 5 new). Migration
+Schema 9, 16 MCP tools (11 existing unchanged + 5 new). Migration
 `0007_milestones_checkups.sql` is generated from the verified transcription of
 the seed data (sources in `research/`); applied migrations stay immutable, so the
 post-0007 wording corrections live in `0008` and `0009`. Migration

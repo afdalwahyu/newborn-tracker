@@ -12,11 +12,11 @@ RUN go mod download
 
 COPY . .
 
-ARG VERSION=1.4.3
+# The version comes from the VERSION file copied into the build context.
 # GOMAXPROCS=2 keeps the build inside a 2 vCPU / 2 GB VPS.
 RUN CGO_ENABLED=0 GOMAXPROCS=2 go build \
       -trimpath \
-      -ldflags "-s -w -X main.Version=${VERSION}" \
+      -ldflags "-s -w -X main.Version=$(cat VERSION)" \
       -o /out/newborn ./cmd/newborn
 
 FROM alpine:3.20
