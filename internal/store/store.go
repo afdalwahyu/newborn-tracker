@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afdalwahyu/baby-tracker/internal/backup"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -43,6 +45,9 @@ type Store struct {
 
 	maxBackfill     time.Duration
 	futureTolerance time.Duration
+
+	preMigrateDir       string
+	preMigrateRetention int
 }
 
 // Options tune behaviour that depends on policy rather than schema.
@@ -51,6 +56,11 @@ type Options struct {
 	MaxBackfill     time.Duration
 	FutureTolerance time.Duration
 	Now             func() time.Time
+	// PreMigrateSnapshotDir, when set, makes Migrate write a verified snapshot
+	// of an existing database before applying pending migrations. If the
+	// snapshot fails the migration does not run.
+	PreMigrateSnapshotDir       string
+	PreMigrateSnapshotRetention int
 }
 
 // Open opens (and migrates) the database at path.
@@ -86,11 +96,13 @@ func Open(ctx context.Context, path string, opt Options) (*Store, error) {
 	}
 
 	s := &Store{
-		db:              db,
-		loc:             opt.Location,
-		now:             opt.Now,
-		maxBackfill:     opt.MaxBackfill,
-		futureTolerance: opt.FutureTolerance,
+		db:                  db,
+		loc:                 opt.Location,
+		now:                 opt.Now,
+		maxBackfill:         opt.MaxBackfill,
+		futureTolerance:     opt.FutureTolerance,
+		preMigrateDir:       opt.PreMigrateSnapshotDir,
+		preMigrateRetention: opt.PreMigrateSnapshotRetention,
 	}
 	if err := s.Migrate(ctx); err != nil {
 		db.Close()
@@ -154,6 +166,15 @@ func loadMigrations() ([]migration, error) {
 
 // Migrate applies pending migrations. Each migration runs in its own
 // transaction, so a failure leaves the database at the last good version.
+//
+// Foreign-key enforcement is turned OFF on the connection for the duration of
+// pending migrations and re-enabled afterwards, after a `PRAGMA foreign_key_check`.
+// This is required for SQLite table rebuilds: `PRAGMA defer_foreign_keys=ON` only
+// defers constraint *checking*, so `DROP TABLE events` with FK enforcement on
+// still fires ON DELETE CASCADE on feeding/feeding_amount/diaper and deletes
+// them. The pragma is a no-op inside a transaction, hence it runs before
+// BeginTx. The pool holds one connection, so the pragma sticks for the whole
+// migration pass.
 func (s *Store) Migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY,
@@ -181,17 +202,81 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return err
 	}
 
-	migrations, err := loadMigrations()
+	all, err := loadMigrations()
 	if err != nil {
 		return err
 	}
-	for _, m := range migrations {
-		if applied[m.version] {
-			continue
+	var pending []migration
+	for _, m := range all {
+		if !applied[m.version] {
+			pending = append(pending, m)
 		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	// Only a populated database needs a rollback point; a fresh file has
+	// nothing to lose and a snapshot of it would just be an empty schema.
+	if s.preMigrateDir != "" && len(applied) > 0 {
+		if err := s.snapshotBeforeMigration(ctx); err != nil {
+			return fmt.Errorf("pre-migration snapshot: %w", err)
+		}
+	}
+
+	if _, err := s.db.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+		return fmt.Errorf("disable foreign keys for migration: %w", err)
+	}
+	reEnabled := false
+	defer func() {
+		if !reEnabled {
+			// Always restore enforcement on the pooled connection, even when the
+			// migration failed halfway.
+			_, _ = s.db.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`)
+		}
+	}()
+
+	for _, m := range pending {
 		if err := s.applyMigration(ctx, m); err != nil {
 			return fmt.Errorf("migration %s: %w", m.name, err)
 		}
+	}
+	if err := s.foreignKeyCheck(ctx); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `PRAGMA foreign_keys = ON`); err != nil {
+		return fmt.Errorf("re-enable foreign keys: %w", err)
+	}
+	reEnabled = true
+	return nil
+}
+
+func (s *Store) snapshotBeforeMigration(ctx context.Context) error {
+	mgr := backup.NewWithPrefix(s.db, s.preMigrateDir, s.preMigrateRetention, "premigrate-", s.now)
+	_, err := mgr.Run(ctx)
+	return err
+}
+
+func (s *Store) foreignKeyCheck(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("foreign_key_check: %w", err)
+	}
+	defer rows.Close()
+	var problems []string
+	for rows.Next() {
+		var table, parent string
+		var rowid, fkid sql.NullInt64
+		if err := rows.Scan(&table, &rowid, &parent, &fkid); err != nil {
+			return fmt.Errorf("foreign_key_check scan: %w", err)
+		}
+		problems = append(problems, fmt.Sprintf("%s rowid=%d -> %s (fk %d)", table, rowid.Int64, parent, fkid.Int64))
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("foreign_key_check: %w", err)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("foreign_key_check failed after migration: %s", strings.Join(problems, "; "))
 	}
 	return nil
 }
@@ -287,11 +372,13 @@ func strPtr(v sql.NullString) *string {
 	return &s
 }
 
+// nullStr maps an absent or blank string to SQL NULL. The schema convention is
+// that NULL means "not recorded"; an empty string is not a recorded note.
 func nullStr(p *string) any {
-	if p == nil {
+	if p == nil || strings.TrimSpace(*p) == "" {
 		return nil
 	}
-	return *p
+	return strings.TrimSpace(*p)
 }
 
 // dayRange returns the half-open [start, end) UTC bounds of the calendar day

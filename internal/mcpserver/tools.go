@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -350,6 +351,9 @@ func (s *Server) handleCorrectEvent(ctx context.Context, c *caller, req mcp.Call
 	if args.Feeding != nil {
 		in := args.Feeding.toDomain()
 		corr.Feeding = &in
+		if args.Feeding.Note != nil && corr.Note == nil {
+			corr.Note = args.Feeding.Note
+		}
 	}
 	if args.Diaper != nil {
 		corr.Diaper = &domain.DiaperInput{
@@ -392,7 +396,7 @@ func (s *Server) handleCorrectEvent(ctx context.Context, c *caller, req mcp.Call
 func (s *Server) handleBabyProfile(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
 	baby, err := s.store.GetBaby(ctx)
 	if err != nil {
-		if err.Error() != "" && strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, store.ErrNotFound) {
 			return map[string]any{
 				"profile": nil,
 				"message": "No baby profile has been created yet. Events cannot be recorded until one exists.",

@@ -103,24 +103,37 @@ type RecordOptions struct {
 // occurredAt is nil when the parent did not state a time ("baru ganti popok"):
 // the event is stamped with the server clock, and that clock must NOT enter the
 // key, or every retry a few seconds later would look like a new event.
+//
+// Local mode (no trusted message id) has no message to key on. With an explicit
+// time the content key still gives retry protection ("local:<hash>"); without
+// one there is nothing stable to key on, so the key is random as before.
 func idempotencyKey(kind domain.Kind, messageID string, occurredAt *time.Time, fingerprint string) string {
 	messageID = strings.TrimSpace(messageID)
-	if messageID == "" {
+	local := messageID == ""
+	if local && occurredAt == nil {
 		return "nomsg:" + newID()
 	}
-	parts := []string{string(kind), messageID}
+	parts := []string{string(kind)}
+	if local {
+		parts = append(parts, "local")
+	} else {
+		parts = append(parts, messageID)
+	}
 	if occurredAt != nil {
 		parts = append(parts, formatTime(*occurredAt))
 	}
 	parts = append(parts, fingerprint)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
+	if local {
+		return "local:" + hex.EncodeToString(sum[:])
+	}
 	return hex.EncodeToString(sum[:])
 }
 
 // feedingFingerprint renders the clinical content of a feed deterministically.
-// Free-text (observations, notes) is deliberately excluded: it is commentary, and
-// a retry that only rewords a note must still dedupe. Amount order is normalised
-// so the caller's array order cannot change the key.
+// Notes are part of the content: two events in one message that differ only by
+// their note are different events, while a byte-identical retry still dedupes.
+// Amount order is normalised so the caller's array order cannot change the key.
 func feedingFingerprint(in domain.FeedingInput) string {
 	var b strings.Builder
 	b.WriteString("mode=")
@@ -139,6 +152,10 @@ func feedingFingerprint(in domain.FeedingInput) string {
 	}
 	if in.SwallowObserved != nil {
 		fmt.Fprintf(&b, ";swallow=%t", *in.SwallowObserved)
+	}
+	if note := strings.TrimSpace(in.Note); note != "" {
+		b.WriteString(";note=")
+		b.WriteString(note)
 	}
 	amounts := append([]domain.AmountInput(nil), in.Amounts...)
 	sort.Slice(amounts, func(i, j int) bool { return amounts[i].Kind < amounts[j].Kind })
@@ -264,6 +281,7 @@ func (s *Store) RecordFeeding(ctx context.Context, opt RecordOptions, in domain.
 
 // RecordDiaper stores a diaper event.
 func (s *Store) RecordDiaper(ctx context.Context, opt RecordOptions, in domain.DiaperInput) (RecordResult, error) {
+	in.Note = strings.TrimSpace(in.Note)
 	if err := domain.ValidateDiaper(in); err != nil {
 		return RecordResult{}, err
 	}
@@ -286,7 +304,7 @@ func (s *Store) RecordDiaper(ctx context.Context, opt RecordOptions, in domain.D
 		occurredForKey = &opt.OccurredAt
 	}
 	key := idempotencyKey(domain.KindDiaper, opt.Actor.MessageID, occurredForKey,
-		"classification="+string(in.Classification))
+		"classification="+string(in.Classification)+";note="+in.Note)
 	if existing, ok, err := s.eventByIdempotencyKey(ctx, key); err != nil {
 		return RecordResult{}, err
 	} else if ok {
@@ -351,6 +369,10 @@ func measurementFingerprint(in domain.MeasurementInput) string {
 	}
 	if in.HeadCircumferenceMM != nil {
 		fmt.Fprintf(&b, "head_circumference_mm=%d;", *in.HeadCircumferenceMM)
+	}
+	if note := strings.TrimSpace(in.Note); note != "" {
+		b.WriteString("note=")
+		b.WriteString(note)
 	}
 	return b.String()
 }
@@ -598,9 +620,12 @@ type QueryFilter struct {
 	IncludeVoid bool
 }
 
-// QueryEvents returns events in chronological order.
+// QueryEvents returns events in chronological order. Limit -1 means "no limit"
+// (used by DailySummary to aggregate the whole day); any other out-of-range
+// limit falls back to 50.
 func (s *Store) QueryEvents(ctx context.Context, f QueryFilter) ([]Event, int, error) {
-	if f.Limit <= 0 || f.Limit > 200 {
+	noLimit := f.Limit == -1
+	if !noLimit && (f.Limit <= 0 || f.Limit > 200) {
 		f.Limit = 50
 	}
 	if f.Offset < 0 {
