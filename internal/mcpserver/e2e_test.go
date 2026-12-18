@@ -737,9 +737,51 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 		if row["source_set"] == "bright_futures_2025" && row["window_source"] != "tracker_convention" {
 			t.Errorf("BF row %v window_source = %v", row["code"], row["window_source"])
 		}
+		switch row["code"] {
+		case "kemenkes_kn1":
+			if row["status"] == "done" {
+				foundDone = true
+			}
+			if row["window_start_at"] != "2026-11-19T03:40:00+07:00" || row["window_end_at"] != "2026-11-20T21:40:00+07:00" {
+				t.Errorf("KN1 window instants = %v / %v", row["window_start_at"], row["window_end_at"])
+			}
+		case "bf_3_5d":
+			if row["window_source"] != "tracker_convention" || row["due_date"] != "2026-11-21" || row["window_start"] != "2026-11-21" {
+				t.Errorf("bf_3_5d = due %v window_start %v source %v, want 2026-11-21 tracker_convention",
+					row["due_date"], row["window_start"], row["window_source"])
+			}
+			if _, has := row["window_start_at"]; has {
+				t.Errorf("bf_3_5d emitted window_start_at = %v", row["window_start_at"])
+			}
+		}
 	}
 	if !foundDone {
 		t.Fatal("kemenkes_kn1 not done after record")
+	}
+
+	// At birth the newborn visit is next; bf_3_5d becomes due on day 3.
+	birthStatus := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
+		"as_of": "2026-11-18", "_identity": who,
+	}))
+	if next, ok := birthStatus["next"].(map[string]any); !ok || next["code"] != "bf_newborn" {
+		t.Errorf("next at birth = %v, want bf_newborn", birthStatus["next"])
+	}
+	day3 := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
+		"as_of": "2026-11-21", "_identity": who,
+	}))
+	bf35Found := false
+	for _, raw := range day3["checkups"].([]any) {
+		row := raw.(map[string]any)
+		if row["code"] == "bf_3_5d" {
+			bf35Found = true
+			if row["status"] != "due" || row["window_source"] != "tracker_convention" {
+				t.Errorf("bf_3_5d on day 3 = status %v source %v, want due/tracker_convention",
+					row["status"], row["window_source"])
+			}
+		}
+	}
+	if !bf35Found {
+		t.Fatal("bf_3_5d not in day-3 checkups")
 	}
 
 	g := dataOf(t, call(t, c, "get_guidance", map[string]any{

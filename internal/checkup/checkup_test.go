@@ -130,13 +130,17 @@ func TestMonthWindowHalfOpen(t *testing.T) {
 	}
 }
 
-// Bright Futures: due at the visit age, open until the next Bright Futures visit,
-// labelled tracker_convention.
+// Bright Futures: due at the visit age (bf_3_5d at birth + 72 h), open until
+// the next Bright Futures visit, labelled tracker_convention. Even with hour
+// fields on bf_3_5d, it is not a buku_kia source window.
 func TestBrightFuturesDueUntilNext(t *testing.T) {
 	birth := time.Date(2026, 1, 15, 10, 0, 0, 0, jakarta)
+	bf35Ref := bfRef("bf_3_5d", 0)
+	bf35Ref.AgeMinHours = ptrInt(72)
+	bf35Ref.AgeMaxHours = ptrInt(120)
 	refs := []checkup.Ref{
 		bfRef("bf_newborn", 0),
-		bfRef("bf_3_5d", 0),
+		bf35Ref,
 		bfRef("bf_1m", 1),
 		bfRef("bf_2m", 2),
 	}
@@ -144,34 +148,64 @@ func TestBrightFuturesDueUntilNext(t *testing.T) {
 		return checkup.Compute(checkup.Input{BirthAt: birth, Location: jakarta, AsOf: t, Refs: refs})
 	}
 
-	// 24 h after birth: newborn visit is due, open until the 1-month visit.
-	res := eval(birth.Add(24 * time.Hour))
+	// At birth the newborn visit is due and is the next visit; 3-5d is upcoming
+	// (due birth + 72 h = 2026-01-18 10:00), not prematurely due.
+	res := eval(birth)
 	nb := rowByCode(t, res, "bf_newborn")
 	if nb.Status != checkup.StatusDue || nb.WindowSource != checkup.WindowSourceTracker {
-		t.Fatalf("newborn at 24h: %+v, want due/tracker_convention", nb)
+		t.Fatalf("newborn at birth: %+v, want due/tracker_convention", nb)
 	}
-	if nb.WindowEnd == "" {
-		t.Fatal("newborn derived window has no end")
+	if nb.WindowEnd != "2026-01-18" {
+		t.Errorf("newborn window_end = %q, want 2026-01-18 (3-5d due date)", nb.WindowEnd)
+	}
+	if res.Next == nil || res.Next.Code != "bf_newborn" {
+		t.Fatalf("next at birth = %+v, want bf_newborn", res.Next)
+	}
+	early := rowByCode(t, res, "bf_3_5d")
+	if early.Status != checkup.StatusUpcoming || early.WindowSource != checkup.WindowSourceTracker {
+		t.Errorf("3-5d at birth = %+v, want upcoming/tracker_convention", early)
+	}
+	if early.WindowStart != "2026-01-18" || early.WindowStartAt != "" || early.WindowEndAt != "" {
+		t.Errorf("3-5d at birth window fields = start %q start_at %q end_at %q, want date-only 2026-01-18",
+			early.WindowStart, early.WindowStartAt, early.WindowEndAt)
 	}
 
-	// 24 h later (48 h): still due.
+	// 24 h after birth: newborn still due; 3-5d upcoming.
+	res = eval(birth.Add(24 * time.Hour))
+	if s := rowByCode(t, res, "bf_newborn").Status; s != checkup.StatusDue {
+		t.Errorf("newborn at 24h = %s, want due", s)
+	}
+	if s := rowByCode(t, res, "bf_3_5d").Status; s != checkup.StatusUpcoming {
+		t.Errorf("3-5d at 24h = %s, want upcoming", s)
+	}
+
+	// 48 h later: still newborn due.
 	res = eval(birth.Add(48 * time.Hour))
 	if s := rowByCode(t, res, "bf_newborn").Status; s != checkup.StatusDue {
 		t.Errorf("newborn at 48h = %s, want due", s)
 	}
 
-	// At 96 h the 3-5 d visit follows the same convention as every BF visit:
-	// due at its age (0 months) and open until the 1-month visit.
-	res = eval(birth.Add(96 * time.Hour))
-	if s := rowByCode(t, res, "bf_newborn").Status; s != checkup.StatusDue {
-		t.Errorf("newborn at 96h = %s, want due", s)
+	// On day 3 (birth + 72 h, local date 2026-01-18): 3-5d is due and open
+	// until the 1-month visit; the newborn window has closed.
+	res = eval(birth.Add(72 * time.Hour))
+	if s := rowByCode(t, res, "bf_newborn").Status; s != checkup.StatusNotRecorded {
+		t.Errorf("newborn at 72h = %s, want not_recorded", s)
 	}
 	bf35 := rowByCode(t, res, "bf_3_5d")
 	if bf35.Status != checkup.StatusDue || bf35.WindowSource != checkup.WindowSourceTracker {
-		t.Errorf("3-5d at 96h = %+v, want due/tracker_convention", bf35)
+		t.Errorf("3-5d at 72h = %+v, want due/tracker_convention", bf35)
 	}
-	if bf35.WindowEnd != "2026-02-15" {
-		t.Errorf("3-5d window_end = %q, want 2026-02-15 (1-month visit)", bf35.WindowEnd)
+	if bf35.WindowStart != "2026-01-18" || bf35.WindowEnd != "2026-02-15" {
+		t.Errorf("3-5d window = [%q,%q), want [2026-01-18,2026-02-15)", bf35.WindowStart, bf35.WindowEnd)
+	}
+	if bf35.WindowStartAt != "" || bf35.WindowEndAt != "" {
+		t.Errorf("3-5d emitted hour timestamps: %q %q", bf35.WindowStartAt, bf35.WindowEndAt)
+	}
+
+	// 24 h later (96 h): 3-5d still due.
+	res = eval(birth.Add(96 * time.Hour))
+	if s := rowByCode(t, res, "bf_3_5d").Status; s != checkup.StatusDue {
+		t.Errorf("3-5d at 96h = %s, want due", s)
 	}
 
 	// 1-month visit due from its age until the 2-month visit (2026-03-15).
@@ -318,5 +352,60 @@ func TestNextSelectionAndWeighExclusion(t *testing.T) {
 	})
 	if res.Next == nil || res.Next.Code != "kemenkes_weigh_00" {
 		t.Fatalf("next with weigh = %+v, want kemenkes_weigh_00", res.Next)
+	}
+}
+
+// Hour-based source windows expose exact RFC3339 instants alongside the
+// date-only fields, in the child's location.
+func TestHourWindowTimestampInstants(t *testing.T) {
+	birth := time.Date(2026, 11, 18, 21, 40, 0, 0, jakarta)
+	refs := []checkup.Ref{
+		hourRef("kemenkes_kn1", 6, 48),
+		monthRef("kemenkes_vita_6m", "supplement", ptrInt(6), ptrInt(12)),
+	}
+	res := checkup.Compute(checkup.Input{
+		BirthAt: birth, Location: jakarta, AsOf: birth.Add(24 * time.Hour), Refs: refs,
+	})
+	kn1 := rowByCode(t, res, "kemenkes_kn1")
+	if kn1.DueDate != "2026-11-19" || kn1.WindowStart != "2026-11-19" || kn1.WindowEnd != "2026-11-20" {
+		t.Errorf("KN1 date fields = due %q start %q end %q", kn1.DueDate, kn1.WindowStart, kn1.WindowEnd)
+	}
+	if kn1.WindowStartAt != "2026-11-19T03:40:00+07:00" {
+		t.Errorf("KN1 window_start_at = %q, want 2026-11-19T03:40:00+07:00", kn1.WindowStartAt)
+	}
+	if kn1.WindowEndAt != "2026-11-20T21:40:00+07:00" {
+		t.Errorf("KN1 window_end_at = %q, want 2026-11-20T21:40:00+07:00", kn1.WindowEndAt)
+	}
+	month := rowByCode(t, res, "kemenkes_vita_6m")
+	if month.WindowStartAt != "" || month.WindowEndAt != "" {
+		t.Errorf("month window emitted hour timestamps: %q %q", month.WindowStartAt, month.WindowEndAt)
+	}
+}
+
+// Hour source windows apply only to buku_kia_2024 rows; Bright Futures rows
+// carrying hour fields still use tracker_convention.
+func TestBukuKIAHourWindowsOnly(t *testing.T) {
+	birth := time.Date(2026, 11, 18, 21, 40, 0, 0, jakarta)
+	bf35 := bfRef("bf_3_5d", 0)
+	bf35.AgeMinHours = ptrInt(72)
+	bf35.AgeMaxHours = ptrInt(120)
+	refs := []checkup.Ref{
+		hourRef("kemenkes_kn1", 6, 48),
+		bf35,
+	}
+	res := checkup.Compute(checkup.Input{
+		BirthAt: birth, Location: jakarta, AsOf: birth.Add(96 * time.Hour), Refs: refs,
+	})
+	kn1 := rowByCode(t, res, "kemenkes_kn1")
+	if kn1.WindowSource != checkup.WindowSourceSource || kn1.WindowStartAt == "" || kn1.WindowEndAt == "" {
+		t.Errorf("buku KIA KN1 = source %q start_at %q end_at %q, want source_window with instants",
+			kn1.WindowSource, kn1.WindowStartAt, kn1.WindowEndAt)
+	}
+	bf := rowByCode(t, res, "bf_3_5d")
+	if bf.WindowSource != checkup.WindowSourceTracker {
+		t.Errorf("BF bf_3_5d window_source = %q, want tracker_convention", bf.WindowSource)
+	}
+	if bf.WindowStartAt != "" || bf.WindowEndAt != "" {
+		t.Errorf("BF bf_3_5d emitted hour timestamps: %q %q", bf.WindowStartAt, bf.WindowEndAt)
 	}
 }
