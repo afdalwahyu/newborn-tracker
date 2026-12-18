@@ -1,6 +1,7 @@
 package milestone_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -208,6 +209,35 @@ func TestStatusVocabulary(t *testing.T) {
 	for _, b := range bad {
 		if b == milestone.StatusObserved || b == milestone.StatusNotObserved || b == milestone.StatusUpcoming {
 			t.Fatalf("diagnostic word %q used as status", b)
+		}
+	}
+}
+
+// Tracker-authored wording is a bilingual pair from one place: the English
+// label is the payload default and the Indonesian label is its `_id` sibling.
+func TestBilingualLabels(t *testing.T) {
+	birth := date(2026, 1, 15)
+	res := milestone.Compute(milestone.Input{
+		BirthAt: birth, Location: jakarta, AsOf: date(2026, 3, 20), Items: items(),
+	})
+	if res.StatusText != milestone.NotObservedTextEN {
+		t.Errorf("status_text = %q, want %q", res.StatusText, milestone.NotObservedTextEN)
+	}
+	if res.StatusTextID != milestone.NotObservedTextID {
+		t.Errorf("status_text_id = %q, want %q", res.StatusTextID, milestone.NotObservedTextID)
+	}
+	if res.StatusText == res.StatusTextID {
+		t.Errorf("status_text equals status_text_id: %q", res.StatusText)
+	}
+	if len(res.Notes) == 0 || len(res.Notes) != len(res.NotesID) {
+		t.Fatalf("notes/notes_id lengths = %d/%d, want equal and non-zero", len(res.Notes), len(res.NotesID))
+	}
+	for i := range res.Notes {
+		if strings.Contains(res.Notes[i], "belum terlihat") {
+			t.Errorf("english note %d carries the Indonesian label: %q", i, res.Notes[i])
+		}
+		if strings.TrimSpace(res.NotesID[i]) == "" {
+			t.Errorf("notes_id[%d] is empty", i)
 		}
 	}
 }

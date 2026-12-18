@@ -1,6 +1,7 @@
 package checkup_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -408,4 +409,47 @@ func TestBukuKIAHourWindowsOnly(t *testing.T) {
 	if bf.WindowStartAt != "" || bf.WindowEndAt != "" {
 		t.Errorf("BF bf_3_5d emitted hour timestamps: %q %q", bf.WindowStartAt, bf.WindowEndAt)
 	}
+}
+
+// Tracker-authored wording is a bilingual pair from one place: status labels
+// via StatusText and the result notes/notes_id arrays.
+func TestBilingualStatusTextAndNotes(t *testing.T) {
+	for _, s := range []string{
+		checkup.StatusDone, checkup.StatusWindowOpen, checkup.StatusDue,
+		checkup.StatusUpcoming, checkup.StatusNotRecorded,
+	} {
+		en, id := checkup.StatusText(s)
+		if en == "" || id == "" || id == s {
+			t.Errorf("StatusText(%q) = (%q, %q), want an English label and a distinct Indonesian label", s, en, id)
+		}
+	}
+	if en, id := checkup.StatusText("unknown_state"); en != "unknown_state" || id != "unknown_state" {
+		t.Errorf("StatusText(unknown) = (%q, %q), want the key echoed", en, id)
+	}
+	if en, id := checkup.StatusText(checkup.StatusNotRecorded); en != checkup.NotRecordedTextEN || id != checkup.NotRecordedTextID {
+		t.Errorf("StatusText(not_recorded) = (%q, %q), want the shared constants", en, id)
+	}
+
+	birth := time.Date(2026, 11, 18, 21, 40, 0, 0, jakarta)
+	bf35 := bfRef("bf_3_5d", 0)
+	bf35.AgeMinHours = ptrInt(72)
+	bf35.AgeMaxHours = ptrInt(120)
+	res := checkup.Compute(checkup.Input{
+		BirthAt: birth, Location: jakarta, AsOf: birth.Add(96 * time.Hour),
+		Refs: []checkup.Ref{hourRef("kemenkes_kn1", 6, 48), bf35},
+	})
+	if len(res.Notes) == 0 || len(res.Notes) != len(res.NotesID) {
+		t.Fatalf("notes/notes_id lengths = %d/%d, want equal and non-zero", len(res.Notes), len(res.NotesID))
+	}
+	for i := range res.NotesID {
+		if strings.TrimSpace(res.NotesID[i]) == "" {
+			t.Errorf("notes_id[%d] is empty", i)
+		}
+	}
+	for _, n := range res.NotesID {
+		if strings.Contains(n, "tracker_convention") && strings.Contains(n, "Bright Futures") {
+			return
+		}
+	}
+	t.Errorf("notes_id missing the tracker-convention note: %v", res.NotesID)
 }

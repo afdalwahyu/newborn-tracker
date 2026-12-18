@@ -538,7 +538,7 @@ Use indicator weight (default), length, head or bmi. The child's sex must be rec
 - observed_by is parent (default) or clinician. A milestone can be recorded once per child; a repeat returns conflict — use correct_event with a milestone payload to amend it.
 - This is a surveillance checklist / screening prompt, not a diagnosis. An unobserved item is a prompt to discuss with the clinician at the next checkup, never a finding of delayed development.`
 
-	descMilestoneStatus = `Return the child's developmental milestone checklist at a local date: items grouped into observed | not_observed | upcoming, with the original CDC English text and Indonesian working translation (KPSP is Indonesian original only), band due date, source line and recorded event details.
+	descMilestoneStatus = `Return the child's developmental milestone checklist at a local date: items grouped into observed | not_observed | upcoming, with the original CDC English text and Indonesian working translation (KPSP is Indonesian original only), band due date, source line and recorded event details. status_text is the English wording for a not-observed item and status_text_id its Indonesian sibling; notes is English and notes_id Indonesian.
 
 - not_observed means "belum terlihat — sampaikan saat kontrol berikutnya" (not yet seen — mention at the next checkup). The status key and label are descriptive: never relabel it as delayed, never compute a percentage score, and never present this as a diagnosis. Official source text (such as KPSP "Penyimpangan") is kept verbatim.
 - Age bands use chronological age in completed calendar months. For a preterm birth (GA < 37w0d) under 24 months chronological, a labelled corrected age is included as a secondary field.

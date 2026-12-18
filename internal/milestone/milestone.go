@@ -36,8 +36,31 @@ const (
 // of the next band are surfaced as upcoming.
 const DefaultUpcomingWindowDays = 30
 
-const correctedAgeNote = "Corrected age is shown as a secondary field for a preterm birth " +
+// Bilingual wording for a not-recorded milestone item. The English text is the
+// payload default; the Indonesian text is its `_id` sibling, the one the CLI
+// and parent replies show. Keep both strings here and nowhere else.
+const (
+	NotObservedTextEN = "not yet seen — mention at the next checkup"
+	NotObservedTextID = "belum terlihat — sampaikan saat kontrol berikutnya"
+)
+
+const correctedAgeNoteEN = "Corrected age is shown as a secondary field for a preterm birth " +
 	"(GA < 37w0d) until 24 months chronological; status bands use chronological age."
+
+const correctedAgeNoteID = "Usia koreksi ditampilkan sebagai field sekunder untuk kelahiran prematur " +
+	"(GA < 37w0d) sampai 24 bulan kronologis; band status memakai usia kronologis."
+
+const (
+	milestoneNotesEN = "Milestones are a surveillance checklist and KPSP items are screening prompts; " +
+		"this is not a diagnosis and no score is computed."
+	notObservedNoteEN = "An item that is not recorded is shown as '" + NotObservedTextEN +
+		"', not as a delayed development label."
+
+	milestoneNotesID = "Milestone adalah daftar pemantauan dan KPSP adalah petunjuk skrining; " +
+		"ini bukan diagnosis dan tidak ada skor yang dihitung."
+	notObservedNoteID = "Item yang ditandai belum terlihat adalah pengingat untuk disampaikan " +
+		"saat kontrol berikutnya, bukan label keterlambatan."
+)
 
 // SourceInfo names the reference document behind a set of items.
 type SourceInfo struct {
@@ -121,11 +144,13 @@ type Result struct {
 	Age                Age            `json:"age"`
 	UpcomingWindowDays int            `json:"upcoming_window_days"`
 	StatusKey          string         `json:"status_key"`
+	StatusText         string         `json:"status_text"`
 	StatusTextID       string         `json:"status_text_id"`
 	Counts             map[string]int `json:"counts"`
 	Sources            []SourceInfo   `json:"sources"`
 	Items              []ItemStatus   `json:"items"`
 	Notes              []string       `json:"notes"`
+	NotesID            []string       `json:"notes_id"`
 }
 
 // Input is everything Compute needs.
@@ -238,24 +263,26 @@ func Compute(in Input) Result {
 		BirthDate:          birthDate.Format("2006-01-02"),
 		Age:                age,
 		UpcomingWindowDays: window,
-		StatusKey:          "not_observed",
-		StatusTextID:       "belum terlihat — sampaikan saat kontrol berikutnya",
+		StatusKey:          StatusNotObserved,
+		StatusText:         NotObservedTextEN,
+		StatusTextID:       NotObservedTextID,
 		Counts: map[string]int{
 			StatusObserved: 0, StatusNotObserved: 0, StatusUpcoming: 0,
 		},
 		Sources: in.Sources,
 		Items:   []ItemStatus{},
 		Notes:   []string{},
+		NotesID: []string{},
 	}
 	if out.Sources == nil {
 		out.Sources = []SourceInfo{}
 	}
 	if corrected {
-		out.Notes = append(out.Notes, correctedAgeNote)
+		out.Notes = append(out.Notes, correctedAgeNoteEN)
+		out.NotesID = append(out.NotesID, correctedAgeNoteID)
 	}
-	out.Notes = append(out.Notes,
-		"Milestones are a surveillance checklist and KPSP items are screening prompts; this is not a diagnosis and no score is computed.",
-		"An item that is not recorded is shown as 'belum terlihat — sampaikan saat kontrol berikutnya', not as a delayed development label.")
+	out.Notes = append(out.Notes, milestoneNotesEN, notObservedNoteEN)
+	out.NotesID = append(out.NotesID, milestoneNotesID, notObservedNoteID)
 
 	for _, it := range in.Items {
 		due := bands[it.AgeMonths]
