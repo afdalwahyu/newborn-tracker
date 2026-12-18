@@ -171,7 +171,9 @@ The unit migration test uses a small populated-v6 fixture. Before deploying,
 run migrations 0007, 0008 and 0009 against a **full copy** of the live database (never the live
 volume) and verify the migrated copy preserves the row counts of the pre-migration
 copy, with `pragma foreign_key_check` clean and the seed counts 159/138/96/12
-intact. Checked 2026-12-19 on a full copy of the live DB (schema 7 → 8): 407
+intact. Checked 2026-12-19 on full copies of the live DB: schema 7 → 8 (407
 events / 260 feeding / 145 diaper / 0 measurement / 2 immunization / 433 audit
-rows preserved, FK check clean. This full-copy migration check is a required
-release step owned by the parent.
+rows preserved, FK check clean), and `0009` on a full schema-8 copy (the same
+counts, ref 297/96/12/16 intact, FK check clean, cards 9–12 carry the
+parent-facing Indonesian conflict note). This full-copy migration check is a
+required release step owned by the parent.
