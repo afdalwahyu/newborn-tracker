@@ -115,6 +115,25 @@ for reads as well as writes.
 | `assess_growth` | Descriptive WHO z-scores for one measurement |
 | `get_growth_chart` | WHO percentile curves + the child's measured points |
 | `get_immunization_status` | Due/overdue/optional doses, next due, catch-up hints |
+| `record_milestone` | One observed CDC 2022 / KPSP milestone prompt |
+| `get_milestone_status` | Milestone checklist: observed / not_observed / upcoming |
+| `record_checkup` | One checkup, screening, supplement or weigh item that happened |
+| `get_checkup_status` | Checkup windows, status, source line, next item, evidence |
+| `get_guidance` | Age-matched parent guidance cards with source lines |
+
+Milestones/checkups/guidance (schema 7, v1.4.0): the reference seed is CDC 2022
+(159 items), KPSP Permenkes 66/2014 (138 items; the 42- and 48-month forms print
+9 each), Bright Futures 2025 + Buku KIA 2024 (96 checkup rows) and 12 guidance
+cards in 5 topics. Status words are descriptive: `not_observed` is "belum
+terlihat — sampaikan saat kontrol berikutnya", a closed window with no record is
+`not_recorded` ("tidak ada catatan"), and `done` comes only from a recorded
+checkup event — immunisation/measurement events inside a window are `evidence`
+and never complete it. Bright Futures visits (and derived KPSP screening rows)
+are due at the nominal age and open until the next scheduled item, labelled
+`window_source: "tracker_convention"`. CLI: `newborn milestones [--json]
+[--as-of] [--source cdc|kpsp]`, `newborn checkups [--json] [--as-of]
+[--include-weigh]`, `newborn guidance [--json] [--as-of]`. Details:
+`docs/PHASE3-IMPLEMENTATION.md`.
 
 ### Immunization semantics
 
@@ -194,6 +213,11 @@ ref_source        guideline documents (title, publisher, issued, url, retrieved_
 ref_schedule_version  versioned schedule (Kemenkes default, IDAI comparison)
 ref_vaccine_dose  one row per (schedule, vaccine_code, dose_no) with age band + source_ref
 ref_catchup_rule  official catch-up intervals and maximum ages + source_ref
+milestone         event detail: milestone_code, observed_by, achieved_at, note
+checkup           event detail: checkup_code, facility, note
+ref_milestone     CDC 2022 / KPSP items (code, age_months, domain, text_orig, text_id, source_ref)
+ref_checkup       checkup schedule rows (source_set, kind, windows, what/why, source_ref)
+ref_guidance      guidance cards (topic, age window, text_id/text_en, source_ref, conflict_note)
 event_revisions   full before/after JSON per correction, with reason and author
 audit_log         every mutation with actor, chat and message ids
 ```
@@ -255,10 +279,13 @@ identifiers — never notes, observations or amounts.
 ## Layout
 
 ```
-cmd/newborn/                serve | mcp | migrate | backup | export | verify | healthcheck | parents | profile | growth | immunization
+cmd/newborn/                serve | mcp | migrate | backup | export | verify | healthcheck | parents | profile | growth | immunization | milestones | checkups | guidance
 internal/domain/            vocabulary + validation rules (no I/O)
 internal/store/             SQLite: migrations, events, corrections, summaries, audit
 internal/immunization/      pure schedule/status/catch-up computation (no I/O)
+internal/milestone/         pure milestone checklist status / corrected-age label (no I/O)
+internal/checkup/           pure checkup window/status/evidence/next computation (no I/O)
+internal/guidance/          pure age-filtered guidance card selection (no I/O)
 internal/growth/            WHO LMS z-scores and chart series
 internal/identity/          HMAC envelope signing/verification
 internal/mcpserver/         MCP tools, schemas, auth wrapper, responses

@@ -22,6 +22,11 @@ func TestSchemasAreValidJSON(t *testing.T) {
 		"assess_growth":           assessGrowthSchema,
 		"get_growth_chart":        getGrowthChartSchema,
 		"get_immunization_status": getImmunizationStatusSchema,
+		"record_milestone":        recordMilestoneSchema,
+		"get_milestone_status":    getMilestoneStatusSchema,
+		"record_checkup":          recordCheckupSchema,
+		"get_checkup_status":      getCheckupStatusSchema,
+		"get_guidance":            getGuidanceSchema,
 	}
 	for name, raw := range schemas {
 		var v any
@@ -58,6 +63,11 @@ func TestEverySchemaDeclaresIdentity(t *testing.T) {
 		"assess_growth":           assessGrowthSchema,
 		"get_growth_chart":        getGrowthChartSchema,
 		"get_immunization_status": getImmunizationStatusSchema,
+		"record_milestone":        recordMilestoneSchema,
+		"get_milestone_status":    getMilestoneStatusSchema,
+		"record_checkup":          recordCheckupSchema,
+		"get_checkup_status":      getCheckupStatusSchema,
+		"get_guidance":            getGuidanceSchema,
 	}
 	for name, raw := range schemas {
 		var v struct {

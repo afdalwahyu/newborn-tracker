@@ -35,7 +35,7 @@ import (
 )
 
 // Version is the service version, overridden at build time with -X.
-var Version = "1.3.0"
+var Version = "1.4.0"
 
 func main() {
 	cmd := "serve"
@@ -66,6 +66,12 @@ func main() {
 		err = runGrowth(os.Args[2:])
 	case "immunization":
 		err = runImmunization(os.Args[2:])
+	case "milestones":
+		err = runMilestones(os.Args[2:])
+	case "checkups":
+		err = runCheckups(os.Args[2:])
+	case "guidance":
+		err = runGuidance(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println(Version)
 		return
@@ -99,6 +105,9 @@ commands:
   profile show|init|update  manage the baby profile
   growth [--indicator weight|length|head|bmi]  WHO growth chart JSON for the dashboard
   immunization [--json] [--schedule id] [--as-of YYYY-MM-DD]  immunization schedule status (Kemenkes default, IDAI comparison)
+  milestones [--json] [--as-of YYYY-MM-DD] [--source cdc|kpsp]  developmental milestone checklist status
+  checkups [--json] [--as-of YYYY-MM-DD] [--include-weigh]      checkup schedule status
+  guidance [--json] [--as-of YYYY-MM-DD]                        age-matched guidance cards
   version                   print version
 `)
 }
@@ -859,6 +868,253 @@ func runImmunization(args []string) error {
 	}
 	if len(res.Optional) > 0 {
 		fmt.Printf("optional doses: %d\n", len(res.Optional))
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// milestones
+// ---------------------------------------------------------------------------
+
+func parseAsOf(raw string, loc *time.Location) (time.Time, error) {
+	if strings.TrimSpace(raw) == "" {
+		return time.Now(), nil
+	}
+	t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(raw), loc)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("--as-of must be YYYY-MM-DD: %w", err)
+	}
+	return t, nil
+}
+
+func runMilestones(args []string) error {
+	fs := flag.NewFlagSet("milestones", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print the full status result as JSON (for the dashboard)")
+	asOfRaw := fs.String("as-of", "", "local date YYYY-MM-DD to evaluate at (default today)")
+	source := fs.String("source", "", "filter by source set: cdc or kpsp (default all)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	sourceSet := ""
+	switch strings.ToLower(strings.TrimSpace(*source)) {
+	case "":
+	case "cdc", "cdc2022":
+		sourceSet = "cdc2022"
+	case "kpsp":
+		sourceSet = "kpsp"
+	default:
+		return fmt.Errorf("--source must be cdc or kpsp (got %q)", *source)
+	}
+	cfg, err := mustConfig()
+	if err != nil {
+		return err
+	}
+	st, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	asOf, err := parseAsOf(*asOfRaw, cfg.Location)
+	if err != nil {
+		return err
+	}
+	res, err := st.GetMilestoneStatus(ctx, asOf, sourceSet, true)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		out, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(out))
+		return nil
+	}
+	fmt.Printf("Perkembangan per %s — usia %d bulan", res.AsOf, res.Age.Months)
+	if res.Age.CorrectedAge && res.Age.CorrectedAgeMonths != nil {
+		fmt.Printf(" (usia koreksi %d bulan)", *res.Age.CorrectedAgeMonths)
+	}
+	fmt.Println()
+	for _, s := range res.Sources {
+		fmt.Printf("Sumber: %s — %s\n", s.ID, s.Title)
+	}
+	printBucket := func(status, label string) {
+		if res.Counts[status] == 0 {
+			return
+		}
+		fmt.Printf("%s (%d):\n", label, res.Counts[status])
+		for _, it := range res.Items {
+			if it.Status != status {
+				continue
+			}
+			text := it.TextOrig
+			if it.TextID != nil && *it.TextID != "" {
+				text = *it.TextID
+			}
+			line := fmt.Sprintf("  [%s] %s", it.Code, text)
+			if it.Observed != nil {
+				line += " (" + it.Observed.OccurredAt[:10]
+				if it.Observed.AchievedAt != nil && *it.Observed.AchievedAt != "" {
+					line += ", tercapai " + *it.Observed.AchievedAt
+				}
+				line += ")"
+			}
+			fmt.Println(line)
+		}
+	}
+	printBucket("observed", "Terlihat")
+	printBucket("not_observed", "Belum terlihat — sampaikan saat kontrol berikutnya")
+	printBucket("upcoming", "Segera")
+	for _, n := range res.Notes {
+		fmt.Println("Catatan:", n)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// checkups
+// ---------------------------------------------------------------------------
+
+func checkupStatusID(status string) string {
+	switch status {
+	case "done":
+		return "tercatat"
+	case "window_open":
+		return "jendela terbuka"
+	case "due":
+		return "saatnya kontrol (konvensi pelacak)"
+	case "upcoming":
+		return "akan datang"
+	case "not_recorded":
+		return "tidak ada catatan; bila sudah dilakukan, catat"
+	default:
+		return status
+	}
+}
+
+func runCheckups(args []string) error {
+	fs := flag.NewFlagSet("checkups", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print the full status result as JSON (for the dashboard)")
+	asOfRaw := fs.String("as-of", "", "local date YYYY-MM-DD to evaluate at (default today)")
+	includeWeigh := fs.Bool("include-weigh", false, "include the 60 monthly weighing rows")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := mustConfig()
+	if err != nil {
+		return err
+	}
+	st, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	asOf, err := parseAsOf(*asOfRaw, cfg.Location)
+	if err != nil {
+		return err
+	}
+	res, err := st.GetCheckupStatus(ctx, asOf, *includeWeigh)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		out, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(out))
+		return nil
+	}
+	fmt.Printf("Kontrol per %s (lahir %s)\n", res.AsOf, res.BirthDate)
+	if res.Next != nil {
+		fmt.Printf("Berikutnya: %s — %s [%s]", res.Next.Code, res.Next.Title, checkupStatusID(res.Next.Status))
+		if res.Next.DueDate != "" {
+			fmt.Printf(" (tanggal %s)", res.Next.DueDate)
+		}
+		fmt.Println()
+	}
+	for _, c := range res.Checkups {
+		line := fmt.Sprintf("  [%s] %s — %s", c.Code, c.Title, checkupStatusID(c.Status))
+		if c.WindowEnd != "" {
+			line += fmt.Sprintf(" (jendela %s s.d. %s)", c.WindowStart, c.WindowEnd)
+		}
+		if c.WindowSource == "tracker_convention" {
+			line += " (konvensi pelacak)"
+		}
+		fmt.Println(line)
+		if c.Recorded != nil {
+			fmt.Printf("      tercatat %s", c.Recorded.OccurredAt[:10])
+			if c.Recorded.Facility != nil {
+				fmt.Printf(" di %s", *c.Recorded.Facility)
+			}
+			fmt.Println()
+		}
+		if len(c.Evidence) > 0 {
+			fmt.Printf("      bukti komponen (tidak menyelesaikan kontrol): %d\n", len(c.Evidence))
+		}
+	}
+	for _, n := range res.Notes {
+		fmt.Println("Catatan:", n)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// guidance
+// ---------------------------------------------------------------------------
+
+func runGuidance(args []string) error {
+	fs := flag.NewFlagSet("guidance", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print the full guidance result as JSON (for the dashboard)")
+	asOfRaw := fs.String("as-of", "", "local date YYYY-MM-DD to evaluate at (default today)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := mustConfig()
+	if err != nil {
+		return err
+	}
+	st, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	asOf, err := parseAsOf(*asOfRaw, cfg.Location)
+	if err != nil {
+		return err
+	}
+	res, err := st.GetGuidance(ctx, asOf)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		out, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(out))
+		return nil
+	}
+	fmt.Printf("Panduan per %s — usia %d bulan\n", res.AsOf, res.AgeMonths)
+	for _, t := range res.Topics {
+		fmt.Printf("%s:\n", t.Topic)
+		for _, c := range t.Cards {
+			fmt.Printf("  - %s\n", c.TextID)
+			fmt.Printf("    Sumber: %s", c.Source.Title)
+			if c.Source.URL != "" {
+				fmt.Printf(" (%s)", c.Source.URL)
+			}
+			fmt.Println()
+			if c.ConflictNote != nil && *c.ConflictNote != "" {
+				fmt.Printf("    Catatan perbedaan pedoman: %s\n", *c.ConflictNote)
+			}
+		}
+	}
+	for _, n := range res.Notes {
+		fmt.Println("Catatan:", n)
 	}
 	return nil
 }

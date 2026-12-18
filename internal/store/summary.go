@@ -186,6 +186,10 @@ func (s *Store) DailySummary(ctx context.Context, date string) (Summary, error) 
 					OffSchedule: ev.Immunization.OffSchedule,
 				})
 			}
+		case domain.KindMilestone, domain.KindCheckup:
+			// Development/prevention events are neither feeding, diaper nor
+			// immunisation; they appear in the timeline but never in the
+			// feeding/diaper/immunisation counters.
 		}
 	}
 
@@ -432,6 +436,27 @@ func describe(ev Event) string {
 		if ev.Immunization.OffSchedule {
 			out += " (off-schedule)"
 		}
+		if ev.Status == "void" {
+			out += " [void]"
+		}
+		return out
+	case domain.KindMilestone:
+		if ev.Milestone == nil {
+			return "milestone"
+		}
+		out := "milestone " + ev.Milestone.MilestoneCode
+		if ev.Milestone.AchievedAt != nil && *ev.Milestone.AchievedAt != "" {
+			out += " (achieved " + *ev.Milestone.AchievedAt + ")"
+		}
+		if ev.Status == "void" {
+			out += " [void]"
+		}
+		return out
+	case domain.KindCheckup:
+		if ev.Checkup == nil {
+			return "checkup"
+		}
+		out := "checkup " + ev.Checkup.CheckupCode
 		if ev.Status == "void" {
 			out += " [void]"
 		}
