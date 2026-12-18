@@ -23,6 +23,10 @@ jobs:
       - name: test
         # Tests load Asia/Jakarta; ubuntu-latest ships tzdata.
         run: GOMAXPROCS=2 go test ./...
+      - name: race
+        # The race detector needs cgo; ubuntu-latest has gcc and leaves
+        # CGO_ENABLED at its default (1), unlike the Makefile.
+        run: GOMAXPROCS=2 go test -race -count=1 ./...
 
   docker:
     runs-on: ubuntu-latest
