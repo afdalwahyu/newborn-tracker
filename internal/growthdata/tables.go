@@ -11,8 +11,8 @@
 // Licence: WHO publications are CC BY-NC-SA 3.0 IGO per WHO's copyright
 // policy. This is an adaptation for personal, non-commercial use with
 // attribution; the WHO logo is not used and WHO is not responsible for
-// the adaptation. See /root/child-health/research/who-growth-and-feeding.md
-// for the licence ambiguity recorded on the 2006/2007 reports.
+// the adaptation. See research/who-growth-and-feeding.md for the
+// licence ambiguity recorded on the 2006/2007 reports.
 //
 // sha256 of the source workbooks:
 //   wfa-girls.xlsx     1857 rows  ee3ae12cb96c6c5541cdf43665c03ce6c984f877859a183a5f6104eb06a49a6e
