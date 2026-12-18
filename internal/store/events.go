@@ -68,6 +68,8 @@ type Event struct {
 	Diaper       *Diaper       `json:"diaper,omitempty"`
 	Measurement  *Measurement  `json:"measurement,omitempty"`
 	Immunization *Immunization `json:"immunization,omitempty"`
+	Milestone    *Milestone    `json:"milestone,omitempty"`
+	Checkup      *Checkup      `json:"checkup,omitempty"`
 }
 
 // RecordResult is returned by the record/correct operations.
@@ -629,6 +631,32 @@ func (s *Store) loadDetail(ctx context.Context, ev *Event) error {
 		im.Site = strPtr(site)
 		im.Provider = strPtr(prov)
 		ev.Immunization = &im
+	case domain.KindMilestone:
+		var (
+			m              Milestone
+			achieved, note sql.NullString
+		)
+		err := s.db.QueryRowContext(ctx,
+			`SELECT milestone_code, observed_by, achieved_at, COALESCE(note, '') FROM milestone WHERE event_id = ?`, ev.EventID).
+			Scan(&m.MilestoneCode, &m.ObservedBy, &achieved, &note)
+		if err != nil {
+			return fmt.Errorf("load milestone %s: %w", ev.EventID, err)
+		}
+		m.AchievedAt = strPtr(achieved)
+		ev.Milestone = &m
+	case domain.KindCheckup:
+		var (
+			c        Checkup
+			facility sql.NullString
+		)
+		err := s.db.QueryRowContext(ctx,
+			`SELECT checkup_code, facility FROM checkup WHERE event_id = ?`, ev.EventID).
+			Scan(&c.CheckupCode, &facility)
+		if err != nil {
+			return fmt.Errorf("load checkup %s: %w", ev.EventID, err)
+		}
+		c.Facility = strPtr(facility)
+		ev.Checkup = &c
 	}
 	return nil
 }

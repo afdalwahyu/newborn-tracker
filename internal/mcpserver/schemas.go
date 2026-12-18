@@ -234,6 +234,118 @@ const recordDiaperSchema = `{
   "additionalProperties": false
 }`
 
+const milestoneProperties = `"milestone_code": {
+    "type": "string",
+    "maxLength": 64,
+    "description": "Reference milestone code from get_milestone_status: cdc:02m:01 (CDC 2022) or kpsp:03m:01 (KPSP). Read the exact code from the status list; never invent one."
+  },
+  "achieved_at": {
+    "type": "string",
+    "description": "Local date YYYY-MM-DD when the parent says the milestone happened. Omit when they did not say — omitted means 'noted today', never a guessed date. Must be on/after the birth date and not in the future."
+  },
+  "observed_by": {
+    "type": "string",
+    "enum": ["parent", "clinician"],
+    "default": "parent",
+    "description": "Who observed the milestone: parent (default) or clinician."
+  },
+  "note": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Short free-text note from the parent that does not fit the structured fields."
+  }`
+
+const recordMilestoneSchema = `{
+  "type": "object",
+  "properties": {
+    ` + milestoneProperties + `,
+    ` + identitySchema + `
+  },
+  "required": ["milestone_code"],
+  "additionalProperties": false
+}`
+
+const getMilestoneStatusSchema = `{
+  "type": "object",
+  "properties": {
+    "as_of": {
+      "type": "string",
+      "description": "Local date YYYY-MM-DD to evaluate the checklist at (or RFC3339). Omit for today."
+    },
+    "include_upcoming": {
+      "type": "boolean",
+      "default": true,
+      "description": "Include items of the next age band when it is within the upcoming window (default 30 days). Default true."
+    },
+    "source": {
+      "type": "string",
+      "enum": ["cdc", "kpsp"],
+      "description": "Optional source filter: cdc (CDC 2022) or kpsp (KPSP). Omit for both."
+    },
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
+const checkupProperties = `"checkup_code": {
+    "type": "string",
+    "maxLength": 64,
+    "description": "Reference checkup code from get_checkup_status: e.g. kemenkes_kn1, kemenkes_kn2, kemenkes_kn3, kemenkes_shk, bf_newborn, bf_2m, kemenkes_kpsp_03m, kemenkes_vita_6m, kemenkes_weigh_00. Read the exact code from the status list."
+  },
+  "facility": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Where it happened (puskesmas, posyandu, clinic, hospital). Omit when not stated."
+  },
+  "note": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Short free-text note that does not fit the structured fields."
+  }`
+
+const recordCheckupSchema = `{
+  "type": "object",
+  "properties": {
+    ` + checkupProperties + `,
+    "occurred_at": {
+      "type": "string",
+      "description": "When the checkup/scheduled item HAPPENED. Required. RFC3339 with offset (2026-11-22T09:00:00+07:00), or a local time in the household timezone (2026-11-22T09:00, 2026-11-22 09:00, or 09:00 for today)."
+    },
+    ` + identitySchema + `
+  },
+  "required": ["checkup_code", "occurred_at"],
+  "additionalProperties": false
+}`
+
+const getCheckupStatusSchema = `{
+  "type": "object",
+  "properties": {
+    "as_of": {
+      "type": "string",
+      "description": "Local date YYYY-MM-DD to evaluate the schedule at (or RFC3339). Omit for today."
+    },
+    "include_weigh": {
+      "type": "boolean",
+      "default": false,
+      "description": "Include the 60 monthly weighing rows and allow a weigh row to be chosen as next. Default false."
+    },
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
+const getGuidanceSchema = `{
+  "type": "object",
+  "properties": {
+    "as_of": {
+      "type": "string",
+      "description": "Local date YYYY-MM-DD to select guidance cards for (or RFC3339). Omit for today."
+    },
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
 const getDailySummarySchema = `{
   "type": "object",
   "properties": {
@@ -252,7 +364,7 @@ const queryEventsSchema = `{
     "from_date": {"type": "string", "description": "First local day to include, YYYY-MM-DD. Defaults to 7 days before to_date."},
     "to_date": {"type": "string", "description": "Last local day to include, YYYY-MM-DD. Defaults to today."},
     "kind": {
-      "type": "string", "enum": ["feeding", "diaper", "measurement", "immunization", "all"], "description": "Filter by event kind. Default all."},
+      "type": "string", "enum": ["feeding", "diaper", "measurement", "immunization", "milestone", "checkup", "all"], "description": "Filter by event kind. Default all."},
     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Page size, default 50."},
     "offset": {"type": "integer", "minimum": 0, "description": "Rows to skip, for paging. Default 0."},
     "include_void": {"type": "boolean", "description": "Include events that were voided by a correction. Default false."},
@@ -302,6 +414,20 @@ const correctEventSchema = `{
       "description": "Replacement immunization payload — send the COMPLETE corrected dose (vaccine_code and dose_no are required), not just the changed field. Only for immunization events.",
       "properties": {` + immunizationProperties + `},
       "required": ["vaccine_code", "dose_no"],
+      "additionalProperties": false
+    },
+    "milestone": {
+      "type": "object",
+      "description": "Replacement milestone payload — send the COMPLETE corrected milestone record. Only for milestone events.",
+      "properties": {` + milestoneProperties + `},
+      "required": ["milestone_code"],
+      "additionalProperties": false
+    },
+    "checkup": {
+      "type": "object",
+      "description": "Replacement checkup payload — send the COMPLETE corrected checkup record (checkup_code required). Only for checkup events.",
+      "properties": {` + checkupProperties + `},
+      "required": ["checkup_code"],
       "additionalProperties": false
     },
     "note": {"type": "string", "maxLength": 500},
@@ -405,4 +531,34 @@ Use indicator weight (default), length, head or bmi. The child's sex must be rec
 - Dates are calendar-based from the local birth date; optional vaccines are listed separately and never mixed into the due list.
 - A late dose carries a catch_up object (minimum interval, maximum age, basis, earliest_next_date) and the rule is continue, never restart. When no official catch-up rule exists the hint is omitted rather than invented.
 - This reports the schedule position only; it does not decide whether a vaccine is medically appropriate for this child.`
+
+	descRecordMilestone = `Record ONE observed developmental milestone from the reference checklist (CDC 2022 or KPSP). milestone_code must be an exact code read from get_milestone_status.
+
+- Record only what the parent or clinician observed. achieved_at is the local date YYYY-MM-DD the parent says it happened; omit it when not stated (noted today, never guessed).
+- observed_by is parent (default) or clinician. A milestone can be recorded once per child; a repeat returns conflict — use correct_event with a milestone payload to amend it.
+- This is a surveillance checklist / screening prompt, never a diagnosis. Never tell a parent a missing item means delayed development.`
+
+	descMilestoneStatus = `Return the child's developmental milestone checklist at a local date: items grouped into observed | not_observed | upcoming, with the original CDC English text and Indonesian working translation (KPSP is Indonesian original only), band due date, source line and recorded event details.
+
+- not_observed means "belum terlihat — sampaikan saat kontrol berikutnya" (not yet seen — mention at the next checkup). Never relabel it as delayed, never compute a percentage score, and never present this as a diagnosis.
+- Age bands use chronological age in completed calendar months. For a preterm birth (GA < 37w0d) under 24 months chronological, a labelled corrected age is included as a secondary field.
+- include_upcoming (default true) surfaces the next band's items only when that band is within the upcoming window (30 days).
+- source (optional) filters to cdc (CDC 2022) or kpsp (KPSP); omit it for both.`
+
+	descRecordCheckup = `Record ONE checkup or scheduled item (KN1-KN3, SHK, Bright Futures visit, KPSP screening, vitamin A, deworming, monthly weighing) that the parent says happened. checkup_code and occurred_at are required; occurred_at has no date-only shortcut — use a local datetime like "2026-11-22 09:00" if the clock was not reported, and say so in note.
+
+- Record only what was stated: omit facility when unknown. A checkup_code can be recorded once per child; amend with correct_event instead of a second row.
+- A recorded checkup is what turns a schedule row to done. Recording a measurement or immunisation in the same window does NOT complete the checkup.`
+
+	descCheckupStatus = `Return the child's checkup/schedule status at a local date: every Kemenkes/Buku KIA and Bright Futures item with window start/end, window_source, status (done | window_open | due | upcoming | not_recorded), what/why text, source line, the recorded event, and an evidence list of immunisation/measurement events inside the window.
+
+- done comes only from a recorded checkup event. Evidence events are listed separately and never complete a checkup.
+- A closed window with no record is not_recorded ("tidak ada catatan; bila sudah dilakukan, catat") — never done and never silently overdue.
+- Bright Futures visits and derived screening rows carry window_source "tracker_convention": due at the visit age and open until the next scheduled item (the last KPSP band closes at 66 months; bf_5y closes at the 6-year visit, 72 months). That split is the tracker's convention, not AAP's.
+- include_weigh (default false) includes the 60 monthly weighing rows and allows a weigh row to be selected as next. next is the earliest window_open/due/upcoming item, else the earliest not_recorded row.`
+
+	descGuidance = `Return the age-matched parent guidance cards (feeding, sleep, oral, iron, vitamin_d) for the child's completed calendar months at a local date. Several cards may match one topic (for example safe sleep has two). Each card carries the Indonesian text, source line with title and URL, and a conflict_note where professional and national-programme guidance differ.
+
+- Cards are general parent information from the cited sources, not a diagnosis or prescription. Present conflict_note neutrally if asked about supplements.
+- Age filtering is half-open [age_min_months, age_max_months); an open-ended card has no max.`
 )

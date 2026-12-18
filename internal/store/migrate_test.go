@@ -123,7 +123,7 @@ func TestMigratePopulatedV3KeepsEveryRow(t *testing.T) {
 		{`SELECT COUNT(*) FROM event_revisions`, 1},
 		{`SELECT COUNT(*) FROM baby`, 1},
 		{`SELECT COUNT(*) FROM parents`, 1},
-		{`SELECT COUNT(*) FROM event_kind`, 4},
+		{`SELECT COUNT(*) FROM event_kind`, 6},
 		{`SELECT COUNT(*) FROM chat_type`, 3},
 	} {
 		if got := countRows(t, db, tc.query); got != tc.want {
@@ -232,8 +232,8 @@ func TestMigratePopulatedV5AddsImmunization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 6 {
-		t.Fatalf("schema version = %d, want 6", ver)
+	if ver != 7 {
+		t.Fatalf("schema version = %d, want 7", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -246,7 +246,7 @@ func TestMigratePopulatedV5AddsImmunization(t *testing.T) {
 		{`SELECT COUNT(*) FROM event_revisions`, 1},
 		{`SELECT COUNT(*) FROM baby`, 1},
 		{`SELECT COUNT(*) FROM parents`, 1},
-		{`SELECT COUNT(*) FROM event_kind`, 4},
+		{`SELECT COUNT(*) FROM event_kind`, 6},
 		{`SELECT COUNT(*) FROM event_kind WHERE kind = 'immunization'`, 1},
 		{`SELECT COUNT(*) FROM ref_schedule_version`, 2},
 		{`SELECT COUNT(*) FROM ref_vaccine_dose WHERE schedule_id = 'kemenkes_2024_amended_2026'`, 19},
@@ -279,6 +279,125 @@ func TestMigratePopulatedV5AddsImmunization(t *testing.T) {
 	}
 	if res.Event.Immunization.OffSchedule {
 		t.Fatal("HB-0 should match the default schedule")
+	}
+}
+
+// buildV6 turns a populated v5 fixture into a populated v6 database by applying
+// migration 0006 the way the runner does (foreign keys off, then recorded in
+// schema_migrations), so 0007 can be tested on the real pre-phase-3 shape.
+func buildV6(t *testing.T, path string) {
+	t.Helper()
+	buildV5(t, path)
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	b, err := os.ReadFile(filepath.Join("migrations", "0006_immunization.sql"))
+	if err != nil {
+		t.Fatalf("read 0006: %v", err)
+	}
+	if _, err := raw.Exec(string(b)); err != nil {
+		t.Fatalf("apply 0006: %v", err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (6, '0006_immunization.sql', '2026-11-22T00:00:00.000Z')`); err != nil {
+		t.Fatalf("record schema_migrations 6: %v", err)
+	}
+}
+
+// TestMigratePopulatedV6AddsPhase3 is the phase 3 migration test: on a
+// populated v6 database, migration 0007 keeps every existing row, reaches schema
+// 7, leaves foreign_key_check clean, seeds all four reference sets and records
+// a pre-migration snapshot.
+func TestMigratePopulatedV6AddsPhase3(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "v6.db")
+	buildV6(t, path)
+
+	snapDir := filepath.Join(dir, "backups")
+	st, err := store.Open(context.Background(), path, store.Options{
+		Location:                    jakarta,
+		Now:                         func() time.Time { return fixedNow },
+		PreMigrateSnapshotDir:       snapDir,
+		PreMigrateSnapshotRetention: 7,
+	})
+	if err != nil {
+		t.Fatalf("migrate populated v6: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	db := st.DB()
+	ver, err := st.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ver != 7 {
+		t.Fatalf("schema version = %d, want 7", ver)
+	}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{`SELECT COUNT(*) FROM events`, 2},
+		{`SELECT COUNT(*) FROM feeding`, 1},
+		{`SELECT COUNT(*) FROM feeding_amount`, 1},
+		{`SELECT COUNT(*) FROM diaper`, 1},
+		{`SELECT COUNT(*) FROM event_revisions`, 1},
+		{`SELECT COUNT(*) FROM baby`, 1},
+		{`SELECT COUNT(*) FROM parents`, 1},
+		{`SELECT COUNT(*) FROM event_kind`, 6},
+		{`SELECT COUNT(*) FROM event_kind WHERE kind = 'milestone' AND category = 'development'`, 1},
+		{`SELECT COUNT(*) FROM event_kind WHERE kind = 'checkup' AND category = 'prevention'`, 1},
+		{`SELECT COUNT(*) FROM ref_milestone WHERE source_set = 'cdc2022'`, 159},
+		{`SELECT COUNT(*) FROM ref_milestone WHERE source_set = 'kpsp'`, 138},
+		{`SELECT COUNT(*) FROM ref_checkup`, 96},
+		{`SELECT COUNT(*) FROM ref_guidance`, 12},
+		{`SELECT COUNT(*) FROM ref_source`, 16},
+		{`SELECT COUNT(*) FROM milestone`, 0},
+		{`SELECT COUNT(*) FROM checkup`, 0},
+	} {
+		if got := countRows(t, db, tc.query); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.query, got, tc.want)
+		}
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign_key_check reported %d problem(s) after migration", n)
+	}
+	entries, err := os.ReadDir(snapDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if len(e.Name()) > 11 && e.Name()[:11] == "premigrate-" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no premigrate- snapshot in %s", snapDir)
+	}
+
+	// Recording a milestone and a checkup on the migrated database works.
+	mres, err := st.RecordMilestone(ctx, store.RecordOptions{
+		Actor: store.Actor{Parent: store.Parent{ID: "parent1", Role: "father"}, ChatID: "chat1", ChatType: "group", MessageID: "m-ms"},
+		Now:   fixedNow,
+	}, domain.MilestoneInput{MilestoneCode: "cdc:02m:01"})
+	if err != nil {
+		t.Fatalf("record milestone after migration: %v", err)
+	}
+	if mres.Event.Milestone == nil || mres.Event.Milestone.MilestoneCode != "cdc:02m:01" {
+		t.Fatalf("milestone not stored: %+v", mres.Event)
+	}
+	cres, err := st.RecordCheckup(ctx, store.RecordOptions{
+		Actor:      store.Actor{Parent: store.Parent{ID: "parent1", Role: "father"}, ChatID: "chat1", ChatType: "group", MessageID: "m-chk"},
+		OccurredAt: fixedNow.Add(-time.Hour), OccurredAtExplicit: true, Now: fixedNow,
+	}, domain.CheckupInput{CheckupCode: "kemenkes_kn1"})
+	if err != nil {
+		t.Fatalf("record checkup after migration: %v", err)
+	}
+	if cres.Event.Checkup == nil || cres.Event.Checkup.CheckupCode != "kemenkes_kn1" {
+		t.Fatalf("checkup not stored: %+v", cres.Event)
 	}
 }
 

@@ -22,6 +22,8 @@ type Correction struct {
 	Diaper       *domain.DiaperInput
 	Measurement  *domain.MeasurementInput
 	Immunization *domain.ImmunizationInput
+	Milestone    *domain.MilestoneInput
+	Checkup      *domain.CheckupInput
 	Note         *string
 	Reason       string
 }
@@ -65,7 +67,8 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 	next.Revision = cur.Revision + 1
 
 	if c.Void {
-		if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil || c.Immunization != nil || c.OccurredAt != nil {
+		if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil || c.Immunization != nil ||
+			c.Milestone != nil || c.Checkup != nil || c.OccurredAt != nil {
 			return RecordResult{}, &domain.ValidationError{Field: "void", Code: "conflict",
 				Message: "void cannot be combined with field changes; send a void correction on its own"}
 		}
@@ -75,11 +78,20 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 			if err := s.validateOccurredAt(*c.OccurredAt); err != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "occurred_at", Code: "out_of_range", Message: err.Error()}
 			}
+			baby, err := s.GetBaby(ctx)
+			if err != nil {
+				return RecordResult{}, err
+			}
+			if c.OccurredAt.Before(baby.BirthAt) {
+				return RecordResult{}, &domain.ValidationError{Field: "occurred_at", Code: "out_of_range",
+					Message: fmt.Sprintf("occurred_at %s is before the birth time %s",
+						c.OccurredAt.In(s.loc).Format(time.RFC3339), baby.BirthAt.In(s.loc).Format(time.RFC3339))}
+			}
 			next.OccurredAt = c.OccurredAt.In(s.loc)
 		}
 		switch domain.Kind(cur.Kind) {
 		case domain.KindFeeding:
-			if c.Diaper != nil || c.Measurement != nil || c.Immunization != nil {
+			if c.Diaper != nil || c.Measurement != nil || c.Immunization != nil || c.Milestone != nil || c.Checkup != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "diaper", Code: "kind_mismatch",
 					Message: "this event is a feeding record; send a feeding payload"}
 			}
@@ -92,7 +104,7 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 			}
 			next.Feeding = feedingFromInput(in)
 		case domain.KindDiaper:
-			if c.Feeding != nil || c.Measurement != nil || c.Immunization != nil {
+			if c.Feeding != nil || c.Measurement != nil || c.Immunization != nil || c.Milestone != nil || c.Checkup != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "feeding", Code: "kind_mismatch",
 					Message: "this event is a diaper record; send a diaper payload"}
 			}
@@ -105,7 +117,7 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 			}
 			next.Diaper = &Diaper{Classification: cls}
 		case domain.KindMeasurement:
-			if c.Feeding != nil || c.Diaper != nil || c.Immunization != nil {
+			if c.Feeding != nil || c.Diaper != nil || c.Immunization != nil || c.Milestone != nil || c.Checkup != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "measurement", Code: "kind_mismatch",
 					Message: "this event is a measurement record; send a measurement payload"}
 			}
@@ -118,7 +130,7 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 			}
 			next.Measurement = measurementFromInput(in)
 		case domain.KindImmunization:
-			if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil {
+			if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil || c.Milestone != nil || c.Checkup != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "immunization", Code: "kind_mismatch",
 					Message: "this event is an immunization record; send an immunization payload"}
 			}
@@ -130,6 +142,85 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 				return RecordResult{}, err
 			}
 			next.Immunization = immunizationFromInput(in)
+		case domain.KindMilestone:
+			if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil || c.Immunization != nil || c.Checkup != nil {
+				return RecordResult{}, &domain.ValidationError{Field: "milestone", Code: "kind_mismatch",
+					Message: "this event is a milestone record; send a milestone payload"}
+			}
+			in := s.milestoneInputFromEvent(cur)
+			if c.Milestone != nil {
+				in = domain.NormalizeMilestone(*c.Milestone)
+			}
+			if err := domain.ValidateMilestone(in); err != nil {
+				return RecordResult{}, err
+			}
+			var ref int
+			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ref_milestone WHERE code = ?`, in.MilestoneCode).Scan(&ref); err != nil {
+				return RecordResult{}, err
+			}
+			if ref == 0 {
+				return RecordResult{}, &domain.ValidationError{Field: "milestone_code", Code: "not_found",
+					Message: fmt.Sprintf("unknown milestone_code %q; read the available codes from get_milestone_status", in.MilestoneCode)}
+			}
+			if cur.Milestone == nil || in.MilestoneCode != cur.Milestone.MilestoneCode {
+				var existingID string
+				err := s.db.QueryRowContext(ctx,
+					`SELECT e.id FROM events e JOIN milestone m ON m.event_id = e.id
+					 WHERE m.milestone_code = ? AND e.status = 'active' AND e.id <> ?
+					 ORDER BY e.occurred_at, e.id LIMIT 1`,
+					in.MilestoneCode, eventID).Scan(&existingID)
+				if err == nil {
+					return RecordResult{}, fmt.Errorf("%w: milestone %s is already recorded for this child (event %s); void or change one of the records instead",
+						ErrConflict, in.MilestoneCode, existingID)
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return RecordResult{}, err
+				}
+			}
+			baby, err := s.GetBaby(ctx)
+			if err != nil {
+				return RecordResult{}, err
+			}
+			if err := s.validateAchievedAt(in.AchievedAt, baby, now); err != nil {
+				return RecordResult{}, err
+			}
+			next.Milestone = milestoneFromInput(in)
+		case domain.KindCheckup:
+			if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil || c.Immunization != nil || c.Milestone != nil {
+				return RecordResult{}, &domain.ValidationError{Field: "checkup", Code: "kind_mismatch",
+					Message: "this event is a checkup record; send a checkup payload"}
+			}
+			in := checkupInputFromEvent(cur)
+			if c.Checkup != nil {
+				in = domain.NormalizeCheckup(*c.Checkup)
+			}
+			if err := domain.ValidateCheckup(in); err != nil {
+				return RecordResult{}, err
+			}
+			var ref int
+			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ref_checkup WHERE code = ?`, in.CheckupCode).Scan(&ref); err != nil {
+				return RecordResult{}, err
+			}
+			if ref == 0 {
+				return RecordResult{}, &domain.ValidationError{Field: "checkup_code", Code: "not_found",
+					Message: "unknown checkup_code " + in.CheckupCode}
+			}
+			if cur.Checkup == nil || in.CheckupCode != cur.Checkup.CheckupCode {
+				var existingID string
+				err := s.db.QueryRowContext(ctx,
+					`SELECT e.id FROM events e JOIN checkup c ON c.event_id = e.id
+					 WHERE c.checkup_code = ? AND e.status = 'active' AND e.id <> ?
+					 ORDER BY e.occurred_at, e.id LIMIT 1`,
+					in.CheckupCode, eventID).Scan(&existingID)
+				if err == nil {
+					return RecordResult{}, fmt.Errorf("%w: checkup %s is already recorded for this child (event %s); void or change one of the records instead",
+						ErrConflict, in.CheckupCode, existingID)
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return RecordResult{}, err
+				}
+			}
+			next.Checkup = checkupFromInput(in)
 		}
 		if c.Note != nil {
 			next.Note = c.Note
@@ -207,6 +298,24 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 				nullable(im.Facility), nullable(im.BatchNo), nullable(im.Route), nullable(im.Site),
 				nullable(im.Provider), eventID); err != nil {
 				return RecordResult{}, fmt.Errorf("update immunization: %w", err)
+			}
+		case domain.KindMilestone:
+			mi := next.Milestone
+			var achieved *string
+			if mi.AchievedAt != nil && *mi.AchievedAt != "" {
+				achieved = mi.AchievedAt
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE milestone SET milestone_code = ?, observed_by = ?, achieved_at = ?, note = ? WHERE event_id = ?`,
+				mi.MilestoneCode, mi.ObservedBy, nullable(achieved), nullable(next.Note), eventID); err != nil {
+				return RecordResult{}, fmt.Errorf("update milestone: %w", err)
+			}
+		case domain.KindCheckup:
+			ch := next.Checkup
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE checkup SET checkup_code = ?, facility = ?, note = ? WHERE event_id = ?`,
+				ch.CheckupCode, nullable(ch.Facility), nullable(next.Note), eventID); err != nil {
+				return RecordResult{}, fmt.Errorf("update checkup: %w", err)
 			}
 		}
 	}
@@ -317,6 +426,75 @@ func immunizationFromInput(in domain.ImmunizationInput) *Immunization {
 		Site:        strPtrOrNil(in.Site),
 		Provider:    strPtrOrNil(in.Provider),
 	}
+}
+
+func (s *Store) milestoneInputFromEvent(ev Event) domain.MilestoneInput {
+	in := domain.MilestoneInput{}
+	if ev.Milestone != nil {
+		in.MilestoneCode = ev.Milestone.MilestoneCode
+		in.ObservedBy = ev.Milestone.ObservedBy
+		if ev.Milestone.AchievedAt != nil && *ev.Milestone.AchievedAt != "" {
+			if t, err := time.ParseInLocation("2006-01-02", *ev.Milestone.AchievedAt, s.loc); err == nil {
+				in.AchievedAt = &t
+			}
+		}
+	}
+	if ev.Note != nil {
+		in.Note = *ev.Note
+	}
+	return in
+}
+
+func milestoneFromInput(in domain.MilestoneInput) *Milestone {
+	m := &Milestone{MilestoneCode: in.MilestoneCode, ObservedBy: in.ObservedBy}
+	if in.AchievedAt != nil {
+		ds := in.AchievedAt.Format("2006-01-02")
+		m.AchievedAt = &ds
+	}
+	return m
+}
+
+func checkupInputFromEvent(ev Event) domain.CheckupInput {
+	in := domain.CheckupInput{}
+	if ev.Checkup != nil {
+		in.CheckupCode = ev.Checkup.CheckupCode
+		in.Facility = derefStringPtr(ev.Checkup.Facility)
+	}
+	if ev.Note != nil {
+		in.Note = *ev.Note
+	}
+	return in
+}
+
+func checkupFromInput(in domain.CheckupInput) *Checkup {
+	return &Checkup{
+		CheckupCode: in.CheckupCode,
+		Facility:    strPtrOrNil(in.Facility),
+	}
+}
+
+// validateAchievedAt keeps achieved_at on or after the local birth date and not
+// in the future. A nil achieved_at means "noted today" and is always allowed.
+func (s *Store) validateAchievedAt(at *time.Time, baby Baby, now time.Time) error {
+	if at == nil {
+		return nil
+	}
+	loc := s.loc
+	b := baby.BirthAt.In(loc)
+	birthDate := time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, loc)
+	n := now.In(loc)
+	nowDate := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, loc)
+	a := at.In(loc)
+	aday := time.Date(a.Year(), a.Month(), a.Day(), 0, 0, 0, 0, loc)
+	if aday.Before(birthDate) {
+		return &domain.ValidationError{Field: "achieved_at", Code: "out_of_range",
+			Message: fmt.Sprintf("achieved_at %s is before the birth date %s", aday.Format("2006-01-02"), birthDate.Format("2006-01-02"))}
+	}
+	if aday.After(nowDate) {
+		return &domain.ValidationError{Field: "achieved_at", Code: "out_of_range",
+			Message: fmt.Sprintf("achieved_at %s is in the future (today is %s)", aday.Format("2006-01-02"), nowDate.Format("2006-01-02"))}
+	}
+	return nil
 }
 
 func derefStringPtr(p *string) string {

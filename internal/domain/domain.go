@@ -19,10 +19,16 @@ const (
 	KindDiaper       Kind = "diaper"
 	KindMeasurement  Kind = "measurement"
 	KindImmunization Kind = "immunization"
+	KindMilestone    Kind = "milestone"
+	KindCheckup      Kind = "checkup"
 )
 
 func (k Kind) Valid() bool {
-	return k == KindFeeding || k == KindDiaper || k == KindMeasurement || k == KindImmunization
+	switch k {
+	case KindFeeding, KindDiaper, KindMeasurement, KindImmunization, KindMilestone, KindCheckup:
+		return true
+	}
+	return false
 }
 
 // FeedingMode describes how the feed was delivered.
@@ -444,6 +450,107 @@ func ValidateImmunization(in ImmunizationInput) error {
 		{"route", in.Route},
 		{"site", in.Site},
 		{"provider", in.Provider},
+		{"note", in.Note},
+	} {
+		if len([]rune(strings.TrimSpace(txt.val))) > 500 {
+			return verr(txt.field, "out_of_range", "%s must be at most 500 characters", txt.field)
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Milestone input
+// ---------------------------------------------------------------------------
+
+// MilestoneInput is one observed developmental milestone. milestone_code matches
+// a ref_milestone row; observed_by is parent or clinician; achieved_at is the
+// local date the parent says it happened (nil = noted today, never guessed).
+type MilestoneInput struct {
+	MilestoneCode string
+	AchievedAt    *time.Time
+	ObservedBy    string
+	Note          string
+}
+
+// NormalizeMilestone trims free text and defaults observed_by to parent.
+func NormalizeMilestone(in MilestoneInput) MilestoneInput {
+	out := in
+	out.MilestoneCode = strings.ToLower(strings.TrimSpace(out.MilestoneCode))
+	out.ObservedBy = strings.ToLower(strings.TrimSpace(out.ObservedBy))
+	if out.ObservedBy == "" {
+		out.ObservedBy = "parent"
+	}
+	out.Note = strings.TrimSpace(out.Note)
+	return out
+}
+
+// ValidateMilestone requires a reference milestone code and a known observer.
+func ValidateMilestone(in MilestoneInput) error {
+	code := strings.TrimSpace(in.MilestoneCode)
+	if code == "" {
+		return verr("milestone_code", "required", "milestone_code is required (e.g. cdc:02m:01 or kpsp:03m:01)")
+	}
+	if len(code) > 64 {
+		return verr("milestone_code", "out_of_range", "milestone_code must be at most 64 characters")
+	}
+	for _, r := range code {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != ':' && r != '_' && r != '-' {
+			return verr("milestone_code", "invalid_value",
+				"milestone_code must be a lowercase code (a-z, 0-9, :, _ or -), got %q", in.MilestoneCode)
+		}
+	}
+	if in.ObservedBy != "parent" && in.ObservedBy != "clinician" {
+		return verr("observed_by", "invalid_value", "observed_by must be parent or clinician")
+	}
+	if len([]rune(strings.TrimSpace(in.Note))) > 500 {
+		return verr("note", "out_of_range", "note must be at most 500 characters")
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Checkup input
+// ---------------------------------------------------------------------------
+
+// CheckupInput is one recorded checkup/scheduled item. checkup_code matches a
+// ref_checkup row; the occurrence time travels in store.RecordOptions like
+// every other timed event.
+type CheckupInput struct {
+	CheckupCode string
+	Facility    string
+	Note        string
+}
+
+// NormalizeCheckup trims free text and lowercases the code.
+func NormalizeCheckup(in CheckupInput) CheckupInput {
+	out := in
+	out.CheckupCode = strings.ToLower(strings.TrimSpace(out.CheckupCode))
+	out.Facility = strings.TrimSpace(out.Facility)
+	out.Note = strings.TrimSpace(out.Note)
+	return out
+}
+
+// ValidateCheckup requires a reference checkup code and bounds free text.
+func ValidateCheckup(in CheckupInput) error {
+	code := strings.TrimSpace(in.CheckupCode)
+	if code == "" {
+		return verr("checkup_code", "required", "checkup_code is required (e.g. kemenkes_kn1 or bf_2m)")
+	}
+	if len(code) > 64 {
+		return verr("checkup_code", "out_of_range", "checkup_code must be at most 64 characters")
+	}
+	for _, r := range code {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' && r != '-' {
+			return verr("checkup_code", "invalid_value",
+				"checkup_code must be a lowercase slug (a-z, 0-9, _ or -), got %q", in.CheckupCode)
+		}
+	}
+	for _, txt := range []struct {
+		field string
+		val   string
+	}{
+		{"facility", in.Facility},
 		{"note", in.Note},
 	} {
 		if len([]rune(strings.TrimSpace(txt.val))) > 500 {

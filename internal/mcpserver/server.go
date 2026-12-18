@@ -43,7 +43,7 @@ type Options struct {
 	Logf   func(format string, args ...any)
 }
 
-// New builds the MCP server with all eleven tools registered.
+// New builds the MCP server with all sixteen tools registered.
 func New(opt Options) *Server {
 	if opt.Now == nil {
 		opt.Now = time.Now
@@ -60,11 +60,14 @@ func New(opt Options) *Server {
 		server.WithRecovery(),
 		server.WithInstructions(
 			"Newborn tracking for one baby shared by two parents. Use record_feeding, "+
-				"record_diaper, record_measurement and record_immunization to store what a parent reports, get_daily_summary and query_events to read "+
-				"records back, correct_event to amend a record with an audit trail, get_baby_profile for "+
-				"profile facts, assess_growth/get_growth_chart for WHO growth position, and get_immunization_status for the "+
-				"Indonesian (Kemenkes default, IDAI comparison) immunisation schedule. Never invent clinical thresholds or judge feeding adequacy: record and report, "+
-				"and refer questions about intake or output to the family's paediatric team."),
+				"record_diaper, record_measurement, record_immunization, record_milestone and record_checkup to store what a parent reports, "+
+				"get_daily_summary and query_events to read records back, correct_event to amend a record with an audit trail, get_baby_profile for "+
+				"profile facts, assess_growth/get_growth_chart for WHO growth position, get_immunization_status for the "+
+				"Indonesian (Kemenkes default, IDAI comparison) immunisation schedule, get_milestone_status for the CDC 2022/KPSP milestone "+
+				"checklist, get_checkup_status for the visit/checkup schedule, and get_guidance for age-matched parent guidance cards. "+
+				"Status words are descriptive, never diagnostic: not_observed means 'belum terlihat — sampaikan saat kontrol berikutnya', and a closed "+
+				"window with no record is not_recorded, never done and never silently overdue. Never invent clinical thresholds or judge feeding adequacy: "+
+				"record and report, and refer questions about intake or output to the family's paediatric team."),
 	)
 
 	s.mcp.AddTool(s.tool("record_feeding", descRecordFeeding, recordFeedingSchema), s.handler("record_feeding", s.handleRecordFeeding))
@@ -78,6 +81,11 @@ func New(opt Options) *Server {
 	s.mcp.AddTool(s.tool("assess_growth", descAssessGrowth, assessGrowthSchema), s.handler("assess_growth", s.handleAssessGrowth))
 	s.mcp.AddTool(s.tool("get_growth_chart", descGrowthChart, getGrowthChartSchema), s.handler("get_growth_chart", s.handleGrowthChart))
 	s.mcp.AddTool(s.tool("get_immunization_status", descImmunizationStatus, getImmunizationStatusSchema), s.handler("get_immunization_status", s.handleImmunizationStatus))
+	s.mcp.AddTool(s.tool("record_milestone", descRecordMilestone, recordMilestoneSchema), s.handler("record_milestone", s.handleRecordMilestone))
+	s.mcp.AddTool(s.tool("get_milestone_status", descMilestoneStatus, getMilestoneStatusSchema), s.handler("get_milestone_status", s.handleMilestoneStatus))
+	s.mcp.AddTool(s.tool("record_checkup", descRecordCheckup, recordCheckupSchema), s.handler("record_checkup", s.handleRecordCheckup))
+	s.mcp.AddTool(s.tool("get_checkup_status", descCheckupStatus, getCheckupStatusSchema), s.handler("get_checkup_status", s.handleCheckupStatus))
+	s.mcp.AddTool(s.tool("get_guidance", descGuidance, getGuidanceSchema), s.handler("get_guidance", s.handleGuidance))
 
 	return s
 }

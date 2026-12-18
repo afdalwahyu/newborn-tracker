@@ -197,7 +197,10 @@ func TestToolsAreListedWithDescriptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	want := []string{"record_feeding", "record_diaper", "record_measurement", "record_immunization", "get_daily_summary", "query_events", "correct_event", "get_baby_profile", "assess_growth", "get_growth_chart", "get_immunization_status"}
+	want := []string{"record_feeding", "record_diaper", "record_measurement", "record_immunization",
+		"record_milestone", "record_checkup", "get_daily_summary", "query_events", "correct_event",
+		"get_baby_profile", "assess_growth", "get_growth_chart", "get_immunization_status",
+		"get_milestone_status", "get_checkup_status", "get_guidance"}
 	got := map[string]bool{}
 	for _, tool := range list.Tools {
 		got[tool.Name] = true
@@ -657,6 +660,222 @@ func mustJakarta(t *testing.T) *time.Location {
 		t.Fatalf("load tz: %v", err)
 	}
 	return loc
+}
+
+// Milestone, checkup and guidance tools work end to end: milestone record is
+// idempotent and surfaces as observed, checkup record turns the row to done,
+// and guidance cards are selected for the child's completed age.
+func TestMilestoneCheckupGuidanceTools(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	who := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-MCP-P3")
+
+	args := map[string]any{
+		"milestone_code": "cdc:02m:01",
+		"achieved_at":    "2026-12-10",
+		"observed_by":    "parent",
+		"note":           "does it at home",
+		"_identity":      who,
+	}
+	created := dataOf(t, call(t, c, "record_milestone", args))
+	if dup, _ := created["duplicate"].(bool); dup {
+		t.Fatal("first milestone flagged duplicate")
+	}
+	ev := created["event"].(map[string]any)
+	if ev["kind"] != "milestone" {
+		t.Fatalf("event kind = %v", ev["kind"])
+	}
+	m := ev["milestone"].(map[string]any)
+	if m["milestone_code"] != "cdc:02m:01" || m["observed_by"] != "parent" || m["achieved_at"] != "2026-12-10" {
+		t.Fatalf("milestone detail wrong: %#v", m)
+	}
+	again := dataOf(t, call(t, c, "record_milestone", args))
+	if dup, _ := again["duplicate"].(bool); !dup {
+		t.Fatal("identical milestone retry created a second row")
+	}
+
+	status := dataOf(t, call(t, c, "get_milestone_status", map[string]any{
+		"as_of": "2026-12-18", "_identity": who,
+	}))
+	if status["counts"].(map[string]any)["observed"].(float64) < 1 {
+		t.Fatalf("expected observed count >= 1: %#v", status["counts"])
+	}
+	foundObserved := false
+	for _, raw := range status["items"].([]any) {
+		it := raw.(map[string]any)
+		if it["code"] == "cdc:02m:01" {
+			foundObserved = it["status"] == "observed"
+			if it["text_orig"] == "" || it["text_id"] == nil {
+				t.Errorf("CDC item missing original/translation: %#v", it)
+			}
+		}
+	}
+	if !foundObserved {
+		t.Fatal("cdc:02m:01 not observed in status")
+	}
+
+	chkArgs := map[string]any{
+		"checkup_code": "kemenkes_kn1",
+		"occurred_at":  "2026-12-10 09:00",
+		"facility":     "Puskesmas",
+		"_identity":    who,
+	}
+	chk := dataOf(t, call(t, c, "record_checkup", chkArgs))
+	chkEv := chk["event"].(map[string]any)
+	if chkEv["kind"] != "checkup" || chkEv["checkup"].(map[string]any)["checkup_code"] != "kemenkes_kn1" {
+		t.Fatalf("checkup detail wrong: %#v", chkEv)
+	}
+	chkStatus := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
+		"as_of": "2026-12-18", "_identity": who,
+	}))
+	foundDone := false
+	for _, raw := range chkStatus["checkups"].([]any) {
+		row := raw.(map[string]any)
+		if row["code"] == "kemenkes_kn1" {
+			foundDone = row["status"] == "done"
+		}
+		if row["source_set"] == "bright_futures_2025" && row["window_source"] != "tracker_convention" {
+			t.Errorf("BF row %v window_source = %v", row["code"], row["window_source"])
+		}
+	}
+	if !foundDone {
+		t.Fatal("kemenkes_kn1 not done after record")
+	}
+
+	g := dataOf(t, call(t, c, "get_guidance", map[string]any{
+		"as_of": "2026-12-18", "_identity": who,
+	}))
+	if g["age_months"].(float64) != 1 {
+		t.Errorf("age_months = %v, want 1", g["age_months"])
+	}
+	sleepCards := 0
+	for _, raw := range g["cards"].([]any) {
+		card := raw.(map[string]any)
+		if card["topic"] == "sleep" {
+			sleepCards++
+		}
+		if card["source_ref"] == "" || card["source"].(map[string]any)["title"] == "" {
+			t.Errorf("guidance card missing source line: %#v", card)
+		}
+	}
+	if sleepCards != 2 {
+		t.Errorf("sleep cards at 1 month = %d, want 2", sleepCards)
+	}
+}
+
+// Phase 3 argument validation and nested correction payloads at the MCP layer.
+func TestPhase3ArgumentValidationAndCorrection(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	who := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-VAL1")
+
+	// Bad achieved_at on record_milestone.
+	res := call(t, c, "record_milestone", map[string]any{
+		"milestone_code": "cdc:02m:01", "achieved_at": "not-a-date", "_identity": who,
+	})
+	if e := errorOf(t, res); e["code"] != "invalid_argument" || e["field"] != "achieved_at" {
+		t.Errorf("bad achieved_at = %#v, want invalid_argument/achieved_at", e)
+	}
+
+	// Unknown milestone code.
+	res = call(t, c, "record_milestone", map[string]any{
+		"milestone_code": "cdc:99m:99", "_identity": who,
+	})
+	if e := errorOf(t, res); e["code"] != "invalid_argument" || e["field"] != "milestone_code" {
+		t.Errorf("unknown milestone code = %#v, want invalid_argument/milestone_code", e)
+	}
+
+	// Bad source filter on get_milestone_status.
+	res = call(t, c, "get_milestone_status", map[string]any{
+		"source": "bogus", "_identity": who,
+	})
+	if e := errorOf(t, res); e["code"] != "invalid_argument" || e["field"] != "source" {
+		t.Errorf("bad source = %#v, want invalid_argument/source", e)
+	}
+
+	// Valid source filter works and returns only that source set.
+	kpsp := dataOf(t, call(t, c, "get_milestone_status", map[string]any{
+		"source": "kpsp", "as_of": "2027-02-18", "_identity": who,
+	}))
+	items, _ := kpsp["items"].([]any)
+	if len(items) == 0 {
+		t.Fatal("kpsp status returned no items")
+	}
+	for _, raw := range items {
+		if it := raw.(map[string]any); it["source_set"] != "kpsp" {
+			t.Errorf("source=kpsp leaked item %v", it["code"])
+		}
+	}
+
+	// Missing occurred_at on record_checkup.
+	res = call(t, c, "record_checkup", map[string]any{
+		"checkup_code": "kemenkes_kn1", "_identity": who,
+	})
+	if e := errorOf(t, res); e["code"] != "invalid_argument" || e["field"] != "occurred_at" {
+		t.Errorf("missing occurred_at = %#v, want invalid_argument/occurred_at", e)
+	}
+
+	// Unknown checkup code.
+	res = call(t, c, "record_checkup", map[string]any{
+		"checkup_code": "does_not_exist", "occurred_at": "2026-12-10 09:00", "_identity": who,
+	})
+	if e := errorOf(t, res); e["code"] != "invalid_argument" || e["field"] != "checkup_code" {
+		t.Errorf("unknown checkup code = %#v, want invalid_argument/checkup_code", e)
+	}
+
+	// Invalid as_of on the two read tools.
+	for _, tool := range []string{"get_checkup_status", "get_guidance"} {
+		res = call(t, c, tool, map[string]any{"as_of": "not-a-date", "_identity": who})
+		if e := errorOf(t, res); e["code"] != "invalid_argument" || e["field"] != "as_of" {
+			t.Errorf("%s bad as_of = %#v, want invalid_argument/as_of", tool, e)
+		}
+	}
+
+	// Nested milestone correction payload.
+	ms := dataOf(t, call(t, c, "record_milestone", map[string]any{
+		"milestone_code": "cdc:02m:01", "achieved_at": "2026-12-10",
+		"observed_by": "parent", "_identity": who,
+	}))
+	msID := ms["event"].(map[string]any)["event_id"].(string)
+	msCorr := dataOf(t, call(t, c, "correct_event", map[string]any{
+		"event_id": msID,
+		"reason":   "observed by the clinician",
+		"milestone": map[string]any{
+			"milestone_code": "cdc:02m:01", "observed_by": "clinician", "achieved_at": "2026-12-09",
+		},
+		"_identity": envelope("628222@s.whatsapp.net", "Parent Two", "120@g.us", "group", "MSG-VAL2"),
+	}))
+	rev := msCorr["event"].(map[string]any)
+	if rev["revision"].(float64) != 2 {
+		t.Errorf("milestone correction revision = %v, want 2", rev["revision"])
+	}
+	detail := rev["milestone"].(map[string]any)
+	if detail["observed_by"] != "clinician" || detail["achieved_at"] != "2026-12-09" {
+		t.Errorf("milestone correction detail = %#v", detail)
+	}
+
+	// Nested checkup correction payload.
+	chk := dataOf(t, call(t, c, "record_checkup", map[string]any{
+		"checkup_code": "kemenkes_kn1", "occurred_at": "2026-12-10 09:00",
+		"facility": "Puskesmas", "_identity": who,
+	}))
+	chkID := chk["event"].(map[string]any)["event_id"].(string)
+	chkCorr := dataOf(t, call(t, c, "correct_event", map[string]any{
+		"event_id": chkID,
+		"reason":   "wrong facility",
+		"checkup": map[string]any{
+			"checkup_code": "kemenkes_kn1", "facility": "Klinik",
+		},
+		"_identity": envelope("628222@s.whatsapp.net", "Parent Two", "120@g.us", "group", "MSG-VAL3"),
+	}))
+	rev = chkCorr["event"].(map[string]any)
+	if rev["revision"].(float64) != 2 {
+		t.Errorf("checkup correction revision = %v, want 2", rev["revision"])
+	}
+	chkDetail := rev["checkup"].(map[string]any)
+	if chkDetail["facility"] != "Klinik" {
+		t.Errorf("checkup correction detail = %#v", chkDetail)
+	}
 }
 
 // Growth assessment and chart data must work end to end for a profile with a

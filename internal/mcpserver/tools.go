@@ -102,6 +102,54 @@ func (a immunizationArg) toDomain() domain.ImmunizationInput {
 	return in
 }
 
+type milestoneArg struct {
+	MilestoneCode string  `json:"milestone_code"`
+	AchievedAt    *string `json:"achieved_at"`
+	ObservedBy    *string `json:"observed_by"`
+	Note          *string `json:"note"`
+}
+
+type checkupArg struct {
+	CheckupCode string  `json:"checkup_code"`
+	OccurredAt  *string `json:"occurred_at"`
+	Facility    *string `json:"facility"`
+	Note        *string `json:"note"`
+}
+
+func parseAchievedDate(raw string, loc *time.Location) (time.Time, *toolError) {
+	raw = strings.TrimSpace(raw)
+	if t, err := time.ParseInLocation("2006-01-02", raw, loc); err == nil {
+		return t, nil
+	}
+	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02T15:04", "2006-01-02 15:04"} {
+		if t, err := time.ParseInLocation(layout, raw, loc); err == nil {
+			return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc), nil
+		}
+	}
+	return time.Time{}, &toolError{
+		Code:    "invalid_argument",
+		Field:   "achieved_at",
+		Message: fmt.Sprintf("could not parse achieved_at %q", raw),
+		Hint:    "use a local date YYYY-MM-DD (e.g. 2026-12-10)",
+	}
+}
+
+func parseAsOfArg(raw string, loc *time.Location, now time.Time) (time.Time, *toolError) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return now, nil
+	}
+	if t, err := time.ParseInLocation("2006-01-02", raw, loc); err == nil {
+		return t, nil
+	}
+	parsed, te := parseOccurredAt(raw, loc, now)
+	if te != nil {
+		te.Field = "as_of"
+		return time.Time{}, te
+	}
+	return parsed, nil
+}
+
 func decodeArgs(req mcp.CallToolRequest, target any) *toolError {
 	raw := req.GetArguments()
 	b, err := json.Marshal(raw)
@@ -303,6 +351,156 @@ func confirmation(res store.RecordResult) string {
 }
 
 // ---------------------------------------------------------------------------
+// record_milestone / get_milestone_status
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleRecordMilestone(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args milestoneArg
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	in := domain.MilestoneInput{MilestoneCode: args.MilestoneCode}
+	if args.ObservedBy != nil {
+		in.ObservedBy = *args.ObservedBy
+	}
+	if args.Note != nil {
+		in.Note = *args.Note
+	}
+	if args.AchievedAt != nil && strings.TrimSpace(*args.AchievedAt) != "" {
+		t, te := parseAchievedDate(*args.AchievedAt, s.store.Location())
+		if te != nil {
+			return nil, te
+		}
+		in.AchievedAt = &t
+	}
+	res, err := s.store.RecordMilestone(ctx, store.RecordOptions{
+		Actor: c.actor, Now: c.now,
+	}, in)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return map[string]any{
+		"duplicate": res.Duplicate,
+		"event":     res.Event,
+		"message":   confirmation(res),
+	}, nil
+}
+
+func (s *Server) handleMilestoneStatus(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args struct {
+		AsOf            *string `json:"as_of"`
+		IncludeUpcoming *bool   `json:"include_upcoming"`
+		Source          *string `json:"source"`
+	}
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	asOf, te := parseAsOfArg(derefString(args.AsOf), s.store.Location(), c.now)
+	if te != nil {
+		return nil, te
+	}
+	include := true
+	if args.IncludeUpcoming != nil {
+		include = *args.IncludeUpcoming
+	}
+	sourceSet := ""
+	if args.Source != nil {
+		switch strings.ToLower(strings.TrimSpace(*args.Source)) {
+		case "", "all":
+		case "cdc", "cdc2022":
+			sourceSet = "cdc2022"
+		case "kpsp":
+			sourceSet = "kpsp"
+		default:
+			return nil, &toolError{Code: "invalid_argument", Field: "source", Message: "source must be cdc or kpsp"}
+		}
+	}
+	res, err := s.store.GetMilestoneStatus(ctx, asOf, sourceSet, include)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return res, nil
+}
+
+// ---------------------------------------------------------------------------
+// record_checkup / get_checkup_status
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleRecordCheckup(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args checkupArg
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	if args.OccurredAt == nil || strings.TrimSpace(*args.OccurredAt) == "" {
+		return nil, &toolError{Code: "invalid_argument", Field: "occurred_at", Message: "occurred_at is required for a checkup record"}
+	}
+	occurred, te := parseOccurredAt(*args.OccurredAt, s.store.Location(), c.now)
+	if te != nil {
+		return nil, te
+	}
+	in := domain.CheckupInput{CheckupCode: args.CheckupCode}
+	if args.Facility != nil {
+		in.Facility = *args.Facility
+	}
+	if args.Note != nil {
+		in.Note = *args.Note
+	}
+	res, err := s.store.RecordCheckup(ctx, store.RecordOptions{
+		Actor: c.actor, OccurredAt: occurred, OccurredAtExplicit: true, Now: c.now,
+	}, in)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return map[string]any{
+		"duplicate": res.Duplicate,
+		"event":     res.Event,
+		"message":   confirmation(res),
+	}, nil
+}
+
+func (s *Server) handleCheckupStatus(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args struct {
+		AsOf         *string `json:"as_of"`
+		IncludeWeigh *bool   `json:"include_weigh"`
+	}
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	asOf, te := parseAsOfArg(derefString(args.AsOf), s.store.Location(), c.now)
+	if te != nil {
+		return nil, te
+	}
+	includeWeigh := args.IncludeWeigh != nil && *args.IncludeWeigh
+	res, err := s.store.GetCheckupStatus(ctx, asOf, includeWeigh)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return res, nil
+}
+
+// ---------------------------------------------------------------------------
+// get_guidance
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleGuidance(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args struct {
+		AsOf *string `json:"as_of"`
+	}
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	asOf, te := parseAsOfArg(derefString(args.AsOf), s.store.Location(), c.now)
+	if te != nil {
+		return nil, te
+	}
+	res, err := s.store.GetGuidance(ctx, asOf)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return res, nil
+}
+
+// ---------------------------------------------------------------------------
 // get_daily_summary
 // ---------------------------------------------------------------------------
 
@@ -372,7 +570,7 @@ func (s *Server) handleQueryEvents(ctx context.Context, c *caller, req mcp.CallT
 		kind = ""
 	}
 	if kind != "" && !domain.Kind(kind).Valid() {
-		return nil, &toolError{Code: "invalid_argument", Field: "kind", Message: "kind must be feeding, diaper, measurement, immunization or all"}
+		return nil, &toolError{Code: "invalid_argument", Field: "kind", Message: "kind must be feeding, diaper, measurement, immunization, milestone, checkup or all"}
 	}
 
 	limit := 50
@@ -433,6 +631,8 @@ func (s *Server) handleCorrectEvent(ctx context.Context, c *caller, req mcp.Call
 		Diaper       *diaperArg       `json:"diaper"`
 		Measurement  *measurementArg  `json:"measurement"`
 		Immunization *immunizationArg `json:"immunization"`
+		Milestone    *milestoneArg    `json:"milestone"`
+		Checkup      *checkupArg      `json:"checkup"`
 		Note         *string          `json:"note"`
 	}
 	if te := decodeArgs(req, &args); te != nil {
@@ -477,6 +677,39 @@ func (s *Server) handleCorrectEvent(ctx context.Context, c *caller, req mcp.Call
 		corr.Immunization = &in
 		if args.Immunization.Note != nil && corr.Note == nil {
 			corr.Note = args.Immunization.Note
+		}
+	}
+	if args.Milestone != nil {
+		in := domain.MilestoneInput{MilestoneCode: args.Milestone.MilestoneCode}
+		if args.Milestone.ObservedBy != nil {
+			in.ObservedBy = *args.Milestone.ObservedBy
+		}
+		if args.Milestone.AchievedAt != nil && strings.TrimSpace(*args.Milestone.AchievedAt) != "" {
+			t, te := parseAchievedDate(*args.Milestone.AchievedAt, s.store.Location())
+			if te != nil {
+				return nil, te
+			}
+			in.AchievedAt = &t
+		}
+		if args.Milestone.Note != nil {
+			in.Note = *args.Milestone.Note
+		}
+		corr.Milestone = &in
+		if args.Milestone.Note != nil && corr.Note == nil {
+			corr.Note = args.Milestone.Note
+		}
+	}
+	if args.Checkup != nil {
+		in := domain.CheckupInput{CheckupCode: args.Checkup.CheckupCode}
+		if args.Checkup.Facility != nil {
+			in.Facility = *args.Checkup.Facility
+		}
+		if args.Checkup.Note != nil {
+			in.Note = *args.Checkup.Note
+		}
+		corr.Checkup = &in
+		if args.Checkup.Note != nil && corr.Note == nil {
+			corr.Note = args.Checkup.Note
 		}
 	}
 
