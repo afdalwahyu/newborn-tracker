@@ -631,8 +631,8 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v != 8 {
-			t.Fatalf("expected schema version 8, got %d", v)
+		if v != 9 {
+			t.Fatalf("expected schema version 9, got %d", v)
 		}
 		st.Close()
 	}

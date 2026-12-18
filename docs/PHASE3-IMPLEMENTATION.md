@@ -1,13 +1,16 @@
 # Phase 3 implementation note — milestones, checkups, guidance
 
-Branch `child-health-phase-3`, schema 8, version 1.4.1, 16 MCP tools (11 existing
+Branch `child-health-phase-3`, schema 9, version 1.4.2, 16 MCP tools (11 existing
 unchanged + 5 new). Migration `0007_milestones_checkups.sql` is generated from the
 verified files in `/root/child-health/data/`; the post-0007 wording corrections in
-`0008` are mirrored back into those files.
+`0008` and `0009` are mirrored back into those files.
 `0007` is already applied on the live database and stays immutable; migration
 `0008_phase3_data_fixes.sql` carries the post-0007 corrections: Indonesian
-language review wording fixes, `bf_3_5d` hours 72/120, `ref_guidance.conflict_note_id`
-and the Indonesian translations of the four conflict notes.
+language review wording fixes, `bf_3_5d` hours 72/120, and `ref_guidance.conflict_note_id`
+(introducing the column with Indonesian translations of the four conflict notes).
+Migration `0009_phase3_conflict_note_text.sql` rewrites the Indonesian conflict
+notes on cards 9–12 in parent-facing wording, with no research-report phrasing
+or internal paths.
 
 ## Seed and row counts
 
@@ -146,9 +149,10 @@ Inside `golang:1.25-alpine` with zoneinfo mounted:
 gofmt -l . && go vet ./... && go test -count=1 ./...
 ```
 
-Added tests: populated-v6 migration (row preservation, schema 8, FK check,
+Added tests: populated-v6 migration (row preservation, schema 9, FK check,
 reference counts, snapshot), migration 0008 data fixes (language corrections,
-`bf_3_5d` hours 72/120, `conflict_note_id` translations), reference
+`bf_3_5d` hours 72/120, `conflict_note_id` translations), migration 0009
+conflict-note rewording (exact texts, no `research/` or `Laporkan`), reference
 traceability/diagnostic-word scan (including `sha256 IS NULL` on every source
 other than `S_CDC`/`S_KPSP`), shared age helpers, milestone band boundary /
 24-month corrected-age cutoff / leap-day / observed, checkup hour and month
@@ -164,7 +168,7 @@ flow, argument validation and nested milestone/checkup corrections).
 ## Release check (mandatory before deploy)
 
 The unit migration test uses a small populated-v6 fixture. Before deploying,
-run migrations 0007 and 0008 against a **full copy** of the live database (never the live
+run migrations 0007, 0008 and 0009 against a **full copy** of the live database (never the live
 volume) and verify the migrated copy preserves the row counts of the pre-migration
 copy, with `pragma foreign_key_check` clean and the seed counts 159/138/96/12
 intact. Checked 2026-12-19 on a full copy of the live DB (schema 7 → 8): 407
