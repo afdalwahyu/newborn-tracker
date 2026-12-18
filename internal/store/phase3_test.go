@@ -38,7 +38,7 @@ func TestSeedPhase3ReferenceData(t *testing.T) {
 		{`SELECT COUNT(*) FROM ref_checkup WHERE kind = 'screening'`, 15},
 		{`SELECT COUNT(*) FROM ref_checkup WHERE kind = 'supplement'`, 3},
 		{`SELECT COUNT(*) FROM ref_checkup WHERE kind = 'weigh'`, 60},
-		{`SELECT COUNT(*) FROM ref_checkup WHERE code = 'bf_3_5d' AND (age_min_hours IS NOT NULL OR age_max_hours IS NOT NULL)`, 0},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE code = 'bf_3_5d' AND age_min_hours = 72 AND age_max_hours = 120`, 1},
 		{`SELECT COUNT(*) FROM ref_checkup WHERE code LIKE 'kemenkes_kpsp_%' AND ref_source_id <> 'S_KPSP'`, 0},
 		{`SELECT COUNT(*) FROM ref_guidance`, 12},
 		{`SELECT COUNT(DISTINCT topic) FROM ref_guidance`, 5},
