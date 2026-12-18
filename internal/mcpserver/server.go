@@ -44,7 +44,7 @@ type Options struct {
 	Logf   func(format string, args ...any)
 }
 
-// New builds the MCP server with all seven tools registered.
+// New builds the MCP server with all eleven tools registered.
 func New(opt Options) *Server {
 	if opt.Now == nil {
 		opt.Now = time.Now
@@ -61,21 +61,24 @@ func New(opt Options) *Server {
 		server.WithRecovery(),
 		server.WithInstructions(
 			"Newborn tracking for one baby shared by two parents. Use record_feeding, "+
-				"record_diaper and record_measurement to store what a parent reports, get_daily_summary and query_events to read "+
-				"records back, correct_event to amend a record with an audit trail, and get_baby_profile for "+
-				"profile facts. Never invent clinical thresholds or judge feeding adequacy: record and report, "+
+				"record_diaper, record_measurement and record_immunization to store what a parent reports, get_daily_summary and query_events to read "+
+				"records back, correct_event to amend a record with an audit trail, get_baby_profile for "+
+				"profile facts, assess_growth/get_growth_chart for WHO growth position, and get_immunization_status for the "+
+				"Indonesian (Kemenkes default, IDAI comparison) immunisation schedule. Never invent clinical thresholds or judge feeding adequacy: record and report, "+
 				"and refer questions about intake or output to the family's paediatric team."),
 	)
 
 	s.mcp.AddTool(s.tool("record_feeding", descRecordFeeding, recordFeedingSchema), s.handler("record_feeding", s.handleRecordFeeding))
 	s.mcp.AddTool(s.tool("record_diaper", descRecordDiaper, recordDiaperSchema), s.handler("record_diaper", s.handleRecordDiaper))
 	s.mcp.AddTool(s.tool("record_measurement", descRecordMeasurement, recordMeasurementSchema), s.handler("record_measurement", s.handleRecordMeasurement))
+	s.mcp.AddTool(s.tool("record_immunization", descRecordImmunization, recordImmunizationSchema), s.handler("record_immunization", s.handleRecordImmunization))
 	s.mcp.AddTool(s.tool("get_daily_summary", descDailySummary, getDailySummarySchema), s.handler("get_daily_summary", s.handleDailySummary))
 	s.mcp.AddTool(s.tool("query_events", descQueryEvents, queryEventsSchema), s.handler("query_events", s.handleQueryEvents))
 	s.mcp.AddTool(s.tool("correct_event", descCorrectEvent, correctEventSchema), s.handler("correct_event", s.handleCorrectEvent))
 	s.mcp.AddTool(s.tool("get_baby_profile", descBabyProfile, getBabyProfileSchema), s.handler("get_baby_profile", s.handleBabyProfile))
 	s.mcp.AddTool(s.tool("assess_growth", descAssessGrowth, assessGrowthSchema), s.handler("assess_growth", s.handleAssessGrowth))
 	s.mcp.AddTool(s.tool("get_growth_chart", descGrowthChart, getGrowthChartSchema), s.handler("get_growth_chart", s.handleGrowthChart))
+	s.mcp.AddTool(s.tool("get_immunization_status", descImmunizationStatus, getImmunizationStatusSchema), s.handler("get_immunization_status", s.handleImmunizationStatus))
 
 	return s
 }

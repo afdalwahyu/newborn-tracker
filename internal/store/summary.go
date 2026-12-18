@@ -59,6 +59,22 @@ type MeasurementSummary struct {
 	Latest *Measurement `json:"latest"`
 }
 
+// ImmunizationItem is one immunization line in the daily summary.
+type ImmunizationItem struct {
+	EventID     string    `json:"event_id"`
+	OccurredAt  time.Time `json:"occurred_at"`
+	VaccineCode string    `json:"vaccine_code"`
+	DoseNo      int       `json:"dose_no"`
+	OffSchedule bool      `json:"off_schedule"`
+}
+
+// ImmunizationSummary is the immunisation part of a daily summary: the count
+// and the list of doses recorded that local day.
+type ImmunizationSummary struct {
+	Count int                `json:"count"`
+	Items []ImmunizationItem `json:"items"`
+}
+
 // TimelineEntry is one line of the chronological day view.
 type TimelineEntry struct {
 	At         time.Time `json:"at"`
@@ -79,19 +95,20 @@ type DataQuality struct {
 
 // Summary is the daily summary payload.
 type Summary struct {
-	Date        string             `json:"date"`
-	Timezone    string             `json:"timezone"`
-	GeneratedAt time.Time          `json:"generated_at"`
-	RangeStart  time.Time          `json:"range_start"`
-	RangeEnd    time.Time          `json:"range_end"`
-	EventCount  int                `json:"event_count"`
-	FirstEvent  *time.Time         `json:"first_event_at"`
-	LastEvent   *time.Time         `json:"last_event_at"`
-	Feeding     FeedingSummary     `json:"feeding"`
-	Diaper      DiaperSummary      `json:"diaper"`
-	Measurement MeasurementSummary `json:"measurement"`
-	Timeline    []TimelineEntry    `json:"timeline"`
-	DataQuality DataQuality        `json:"data_quality"`
+	Date          string              `json:"date"`
+	Timezone      string              `json:"timezone"`
+	GeneratedAt   time.Time           `json:"generated_at"`
+	RangeStart    time.Time           `json:"range_start"`
+	RangeEnd      time.Time           `json:"range_end"`
+	EventCount    int                 `json:"event_count"`
+	FirstEvent    *time.Time          `json:"first_event_at"`
+	LastEvent     *time.Time          `json:"last_event_at"`
+	Feeding       FeedingSummary      `json:"feeding"`
+	Diaper        DiaperSummary       `json:"diaper"`
+	Measurement   MeasurementSummary  `json:"measurement"`
+	Immunizations ImmunizationSummary `json:"immunizations"`
+	Timeline      []TimelineEntry     `json:"timeline"`
+	DataQuality   DataQuality         `json:"data_quality"`
 }
 
 const adequacyNote = "Counts describe recorded events only. Zero means nothing was recorded for that category — " +
@@ -125,6 +142,7 @@ func (s *Store) DailySummary(ctx context.Context, date string) (Summary, error) 
 		Feeding: FeedingSummary{
 			Amounts: map[string]AmountTotal{},
 		},
+		Immunizations: ImmunizationSummary{Items: []ImmunizationItem{}},
 	}
 
 	for _, ev := range events {
@@ -156,6 +174,17 @@ func (s *Store) DailySummary(ctx context.Context, date string) (Summary, error) 
 				// Events arrive in chronological order, so the last one wins.
 				m := *ev.Measurement
 				sum.Measurement.Latest = &m
+			}
+		case domain.KindImmunization:
+			if ev.Immunization != nil {
+				sum.Immunizations.Count++
+				sum.Immunizations.Items = append(sum.Immunizations.Items, ImmunizationItem{
+					EventID:     ev.EventID,
+					OccurredAt:  at,
+					VaccineCode: ev.Immunization.VaccineCode,
+					DoseNo:      ev.Immunization.DoseNo,
+					OffSchedule: ev.Immunization.OffSchedule,
+				})
 			}
 		}
 	}
@@ -395,6 +424,18 @@ func describe(ev Event) string {
 			parts += " [void]"
 		}
 		return parts
+	case domain.KindImmunization:
+		if ev.Immunization == nil {
+			return "immunization"
+		}
+		out := fmt.Sprintf("immunization %s dose %d", ev.Immunization.VaccineCode, ev.Immunization.DoseNo)
+		if ev.Immunization.OffSchedule {
+			out += " (off-schedule)"
+		}
+		if ev.Status == "void" {
+			out += " [void]"
+		}
+		return out
 	}
 	return ev.Kind
 }

@@ -35,7 +35,7 @@ import (
 )
 
 // Version is the service version, overridden at build time with -X.
-var Version = "1.2.0"
+var Version = "1.3.0"
 
 func main() {
 	cmd := "serve"
@@ -64,6 +64,8 @@ func main() {
 		err = runProfile(os.Args[2:])
 	case "growth":
 		err = runGrowth(os.Args[2:])
+	case "immunization":
+		err = runImmunization(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println(Version)
 		return
@@ -96,6 +98,7 @@ commands:
   parents list|add|deactivate   manage authorized parents
   profile show|init|update  manage the baby profile
   growth [--indicator weight|length|head|bmi]  WHO growth chart JSON for the dashboard
+  immunization [--json] [--schedule id] [--as-of YYYY-MM-DD]  immunization schedule status (Kemenkes default, IDAI comparison)
   version                   print version
 `)
 }
@@ -787,5 +790,75 @@ func runGrowth(args []string) error {
 	res := growth.BuildChart(*indicator, sex, baby.BirthAt, baby.GestationalAgeDays, cfg.Location, ms, *fromDay, *toDay)
 	out, _ := json.Marshal(res)
 	fmt.Println(string(out))
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// immunization
+// ---------------------------------------------------------------------------
+
+func runImmunization(args []string) error {
+	fs := flag.NewFlagSet("immunization", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print the full status result as JSON (for the dashboard)")
+	schedule := fs.String("schedule", "", "schedule id (default kemenkes_2024_amended_2026; use idai_2027 for comparison)")
+	asOfRaw := fs.String("as-of", "", "local date YYYY-MM-DD to evaluate the schedule at (default today)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := mustConfig()
+	if err != nil {
+		return err
+	}
+	st, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	asOf := time.Now()
+	if *asOfRaw != "" {
+		t, err := time.ParseInLocation("2006-01-02", *asOfRaw, cfg.Location)
+		if err != nil {
+			return fmt.Errorf("--as-of must be YYYY-MM-DD: %w", err)
+		}
+		asOf = t
+	}
+	res, err := st.GetImmunizationStatus(ctx, *schedule, asOf)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		out, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(out))
+		return nil
+	}
+	fmt.Printf("%s (%s)\n", res.Schedule.Label, res.Schedule.ID)
+	fmt.Printf("as of %s, birth date %s\n", res.AsOf, res.BirthDate)
+	if res.NextDueDate != "" {
+		names := make([]string, 0, len(res.NextDue))
+		for _, d := range res.NextDue {
+			names = append(names, fmt.Sprintf("%s dose %d (%s)", d.VaccineCode, d.DoseNo, d.AgeLabel))
+		}
+		fmt.Printf("next due %s: %s\n", res.NextDueDate, strings.Join(names, ", "))
+	}
+	if len(res.Overdue) == 0 {
+		fmt.Println("overdue: none")
+	} else {
+		fmt.Println("overdue / missed:")
+		for _, d := range res.Overdue {
+			line := fmt.Sprintf("  %s dose %d — %s (due %s, window ended %s)", d.VaccineCode, d.DoseNo, d.Status, d.DueDate, d.WindowEnd)
+			if d.CatchUp != nil {
+				line += fmt.Sprintf("; catch-up from %s", d.CatchUp.EarliestNextDate)
+			}
+			fmt.Println(line)
+		}
+	}
+	if len(res.Optional) > 0 {
+		fmt.Printf("optional doses: %d\n", len(res.Optional))
+	}
 	return nil
 }

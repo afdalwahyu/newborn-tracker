@@ -123,7 +123,7 @@ func TestMigratePopulatedV3KeepsEveryRow(t *testing.T) {
 		{`SELECT COUNT(*) FROM event_revisions`, 1},
 		{`SELECT COUNT(*) FROM baby`, 1},
 		{`SELECT COUNT(*) FROM parents`, 1},
-		{`SELECT COUNT(*) FROM event_kind`, 3},
+		{`SELECT COUNT(*) FROM event_kind`, 4},
 		{`SELECT COUNT(*) FROM chat_type`, 3},
 	} {
 		if got := countRows(t, db, tc.query); got != tc.want {
@@ -175,6 +175,110 @@ func TestMigratePopulatedV3KeepsEveryRow(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no premigrate- snapshot in %s: %v", snapDir, entries)
+	}
+}
+
+// buildV5 turns a populated v3 fixture into a populated v5 database by applying
+// migrations 0004 and 0005 the way the runner does (foreign keys off, then
+// recorded in schema_migrations), so migration 0006 can be tested on the real
+// pre-phase-2 shape.
+func buildV5(t *testing.T, path string) {
+	t.Helper()
+	buildV3(t, path)
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for i, name := range []string{"0004_measurements.sql", "0005_child_profile.sql"} {
+		b, err := os.ReadFile(filepath.Join("migrations", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if _, err := raw.Exec(string(b)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?,?,?)`,
+			4+i, name, "2026-11-22T00:00:00.000Z"); err != nil {
+			t.Fatalf("record schema_migrations %d: %v", 4+i, err)
+		}
+	}
+}
+
+// TestMigratePopulatedV5AddsImmunization is the phase 2 migration test: on a
+// populated v5 database, migration 0006 applies without losing any row, the
+// foreign-key check is clean, the schema reaches version 6 and the immunization
+// event kind is registered.
+func TestMigratePopulatedV5AddsImmunization(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "v5.db")
+	buildV5(t, path)
+
+	st, err := store.Open(context.Background(), path, store.Options{
+		Location:                    jakarta,
+		Now:                         func() time.Time { return fixedNow },
+		PreMigrateSnapshotDir:       filepath.Join(dir, "backups"),
+		PreMigrateSnapshotRetention: 7,
+	})
+	if err != nil {
+		t.Fatalf("migrate populated v5: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	db := st.DB()
+
+	ver, err := st.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ver != 6 {
+		t.Fatalf("schema version = %d, want 6", ver)
+	}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{`SELECT COUNT(*) FROM events`, 2},
+		{`SELECT COUNT(*) FROM feeding`, 1},
+		{`SELECT COUNT(*) FROM feeding_amount`, 1},
+		{`SELECT COUNT(*) FROM diaper`, 1},
+		{`SELECT COUNT(*) FROM event_revisions`, 1},
+		{`SELECT COUNT(*) FROM baby`, 1},
+		{`SELECT COUNT(*) FROM parents`, 1},
+		{`SELECT COUNT(*) FROM event_kind`, 4},
+		{`SELECT COUNT(*) FROM event_kind WHERE kind = 'immunization'`, 1},
+		{`SELECT COUNT(*) FROM ref_schedule_version`, 2},
+		{`SELECT COUNT(*) FROM ref_vaccine_dose WHERE schedule_id = 'kemenkes_2024_amended_2026'`, 19},
+		{`SELECT COUNT(*) FROM ref_vaccine_dose WHERE schedule_id = 'idai_2027'`, 32},
+		{`SELECT COUNT(*) FROM ref_catchup_rule`, 9},
+		{`SELECT COUNT(*) FROM immunization`, 0},
+	} {
+		if got := countRows(t, db, tc.query); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.query, got, tc.want)
+		}
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign_key_check reported %d problem(s) after migration", n)
+	}
+	// Recording an immunisation on the migrated database works and writes detail.
+	res, err := st.RecordImmunization(ctx, store.RecordOptions{
+		Actor: store.Actor{
+			Parent:    store.Parent{ID: "parent1", Role: "father"},
+			ChatID:    "chat1",
+			ChatType:  "group",
+			MessageID: "m-immunize",
+		},
+		OccurredAt: fixedNow.Add(-time.Minute), OccurredAtExplicit: true, Now: fixedNow,
+	}, domain.ImmunizationInput{VaccineCode: "hepb", DoseNo: 0, Facility: "Puskesmas"})
+	if err != nil {
+		t.Fatalf("record immunization after migration: %v", err)
+	}
+	if res.Event.Immunization == nil || res.Event.Immunization.VaccineCode != "hepb" || res.Event.Immunization.DoseNo != 0 {
+		t.Fatalf("immunization not stored: %+v", res.Event)
+	}
+	if res.Event.Immunization.OffSchedule {
+		t.Fatal("HB-0 should match the default schedule")
 	}
 }
 

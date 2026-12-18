@@ -197,7 +197,7 @@ func TestToolsAreListedWithDescriptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	want := []string{"record_feeding", "record_diaper", "record_measurement", "get_daily_summary", "query_events", "correct_event", "get_baby_profile", "assess_growth", "get_growth_chart"}
+	want := []string{"record_feeding", "record_diaper", "record_measurement", "record_immunization", "get_daily_summary", "query_events", "correct_event", "get_baby_profile", "assess_growth", "get_growth_chart", "get_immunization_status"}
 	got := map[string]bool{}
 	for _, tool := range list.Tools {
 		got[tool.Name] = true
@@ -555,6 +555,99 @@ func TestLocalAuthModeNeedsNoEnvelope(t *testing.T) {
 	if events[0].(map[string]any)["recorded_by"].(map[string]any)["display_name"] != "Afdal" {
 		t.Fatalf("local actor must be the first parent: %#v", events[0])
 	}
+}
+
+// Immunization recording and schedule status work end to end: the write is
+// idempotent, matched against the default Kemenkes schedule, and the status
+// tool reports the given/next-due doses and the optional list.
+func TestRecordImmunizationAndStatus(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	who := envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-IMM1")
+
+	args := map[string]any{
+		"vaccine_code": "hepb",
+		"dose_no":      0,
+		"occurred_at":  "2026-12-10 09:00",
+		"facility":     "Puskesmas Tebet",
+		"batch_no":     "HB-123",
+		"note":         "HB-0",
+		"_identity":    who,
+	}
+	created := dataOf(t, call(t, c, "record_immunization", args))
+	if dup, _ := created["duplicate"].(bool); dup {
+		t.Fatal("first immunization flagged duplicate")
+	}
+	if created["matched"] != true || created["off_schedule"] != false {
+		t.Fatalf("match flags wrong: %#v", created)
+	}
+	ev := created["event"].(map[string]any)
+	if ev["kind"] != "immunization" {
+		t.Fatalf("event kind = %v", ev["kind"])
+	}
+	im := ev["immunization"].(map[string]any)
+	if im["vaccine_code"] != "hepb" || im["dose_no"].(float64) != 0 || im["off_schedule"] != false {
+		t.Fatalf("immunization detail wrong: %#v", im)
+	}
+	if im["facility"] != "Puskesmas Tebet" || im["batch_no"] != "HB-123" {
+		t.Errorf("facility/batch not stored: %#v", im)
+	}
+
+	again := dataOf(t, call(t, c, "record_immunization", args))
+	if dup, _ := again["duplicate"].(bool); !dup {
+		t.Fatal("identical retry created a second immunization")
+	}
+
+	status := dataOf(t, call(t, c, "get_immunization_status", map[string]any{
+		"as_of": "2026-12-18", "_identity": who,
+	}))
+	if sched := status["schedule"].(map[string]any); sched["id"] != "kemenkes_2024_amended_2026" {
+		t.Fatalf("default schedule = %v", sched["id"])
+	}
+	doses := status["doses"].([]any)
+	statusByKey := map[string]string{}
+	for _, raw := range doses {
+		d := raw.(map[string]any)
+		key := d["vaccine_code"].(string) + "#" + strings.TrimSuffix(strings.TrimSuffix(
+			jsonNumber(d["dose_no"]), ".0"), ".")
+		statusByKey[key] = d["status"].(string)
+	}
+	if statusByKey["hepb#0"] != "given" {
+		t.Errorf("hepb#0 status = %q, want given", statusByKey["hepb#0"])
+	}
+	if statusByKey["bcg#1"] != "due" {
+		t.Errorf("bcg#1 status = %q, want due on 2026-12-18", statusByKey["bcg#1"])
+	}
+	if status["next_due_date"] != "2026-12-18" {
+		t.Errorf("next_due_date = %v, want 2026-12-18", status["next_due_date"])
+	}
+	if opt, _ := status["optional"].([]any); len(opt) != 1 {
+		t.Errorf("optional list = %v, want JE only", opt)
+	}
+
+	idai := dataOf(t, call(t, c, "get_immunization_status", map[string]any{
+		"schedule_id": "idai_2027", "as_of": "2026-12-18", "_identity": who,
+	}))
+	if sched := idai["schedule"].(map[string]any); sched["id"] != "idai_2027" {
+		t.Fatalf("IDAI schedule = %v", sched["id"])
+	}
+	if opt, _ := idai["optional"].([]any); len(opt) != 11 {
+		t.Errorf("IDAI optional list = %d, want 11", len(opt))
+	}
+
+	bad := call(t, c, "get_immunization_status", map[string]any{
+		"schedule_id": "does_not_exist", "_identity": who,
+	})
+	if code := errorOf(t, bad)["code"]; code != "not_found" {
+		t.Errorf("unknown schedule error = %v, want not_found", code)
+	}
+}
+
+func jsonNumber(v any) string {
+	if f, ok := v.(float64); ok {
+		return fmt.Sprintf("%.0f", f)
+	}
+	return fmt.Sprint(v)
 }
 
 func mustJakarta(t *testing.T) *time.Location {

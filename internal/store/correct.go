@@ -16,13 +16,14 @@ import (
 // replaces that section wholesale — clearer than field-level patches for a model
 // to author, and it always writes before/after snapshots.
 type Correction struct {
-	Void        bool
-	OccurredAt  *time.Time
-	Feeding     *domain.FeedingInput
-	Diaper      *domain.DiaperInput
-	Measurement *domain.MeasurementInput
-	Note        *string
-	Reason      string
+	Void         bool
+	OccurredAt   *time.Time
+	Feeding      *domain.FeedingInput
+	Diaper       *domain.DiaperInput
+	Measurement  *domain.MeasurementInput
+	Immunization *domain.ImmunizationInput
+	Note         *string
+	Reason       string
 }
 
 // CorrectEvent amends an event, preserving history. The previous state and the
@@ -64,7 +65,7 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 	next.Revision = cur.Revision + 1
 
 	if c.Void {
-		if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil || c.OccurredAt != nil {
+		if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil || c.Immunization != nil || c.OccurredAt != nil {
 			return RecordResult{}, &domain.ValidationError{Field: "void", Code: "conflict",
 				Message: "void cannot be combined with field changes; send a void correction on its own"}
 		}
@@ -78,7 +79,7 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 		}
 		switch domain.Kind(cur.Kind) {
 		case domain.KindFeeding:
-			if c.Diaper != nil || c.Measurement != nil {
+			if c.Diaper != nil || c.Measurement != nil || c.Immunization != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "diaper", Code: "kind_mismatch",
 					Message: "this event is a feeding record; send a feeding payload"}
 			}
@@ -91,7 +92,7 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 			}
 			next.Feeding = feedingFromInput(in)
 		case domain.KindDiaper:
-			if c.Feeding != nil || c.Measurement != nil {
+			if c.Feeding != nil || c.Measurement != nil || c.Immunization != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "feeding", Code: "kind_mismatch",
 					Message: "this event is a diaper record; send a diaper payload"}
 			}
@@ -104,7 +105,7 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 			}
 			next.Diaper = &Diaper{Classification: cls}
 		case domain.KindMeasurement:
-			if c.Feeding != nil || c.Diaper != nil {
+			if c.Feeding != nil || c.Diaper != nil || c.Immunization != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "measurement", Code: "kind_mismatch",
 					Message: "this event is a measurement record; send a measurement payload"}
 			}
@@ -116,10 +117,37 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 				return RecordResult{}, err
 			}
 			next.Measurement = measurementFromInput(in)
+		case domain.KindImmunization:
+			if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil {
+				return RecordResult{}, &domain.ValidationError{Field: "immunization", Code: "kind_mismatch",
+					Message: "this event is an immunization record; send an immunization payload"}
+			}
+			in := immunizationInputFromEvent(cur)
+			if c.Immunization != nil {
+				in = domain.NormalizeImmunization(*c.Immunization)
+			}
+			if err := domain.ValidateImmunization(in); err != nil {
+				return RecordResult{}, err
+			}
+			next.Immunization = immunizationFromInput(in)
 		}
 		if c.Note != nil {
 			next.Note = c.Note
 		}
+	}
+
+	// The schedule link is derived, not stored by the caller: recompute it when
+	// an immunization correction changes the vaccine or dose.
+	var immSchedID *string
+	var immOffSchedule bool
+	if !c.Void && domain.Kind(cur.Kind) == domain.KindImmunization && next.Immunization != nil {
+		id, off, err := s.resolveImmunizationSchedule(ctx, next.Immunization.VaccineCode, next.Immunization.DoseNo)
+		if err != nil {
+			return RecordResult{}, err
+		}
+		immSchedID, immOffSchedule = id, off
+		next.Immunization.ScheduleID = id
+		next.Immunization.OffSchedule = off
 	}
 
 	beforeJSON := cur.EventJSON()
@@ -169,6 +197,16 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 				`UPDATE measurement SET weight_g = ?, length_mm = ?, head_circumference_mm = ? WHERE event_id = ?`,
 				nullable(m.WeightG), nullable(m.LengthMM), nullable(m.HeadCircumferenceMM), eventID); err != nil {
 				return RecordResult{}, fmt.Errorf("update measurement: %w", err)
+			}
+		case domain.KindImmunization:
+			im := next.Immunization
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE immunization SET vaccine_code = ?, dose_no = ?, schedule_id = ?, off_schedule = ?,
+					facility = ?, batch_no = ?, route = ?, site = ?, provider = ? WHERE event_id = ?`,
+				im.VaccineCode, im.DoseNo, nullable(immSchedID), boolInt(immOffSchedule),
+				nullable(im.Facility), nullable(im.BatchNo), nullable(im.Route), nullable(im.Site),
+				nullable(im.Provider), eventID); err != nil {
+				return RecordResult{}, fmt.Errorf("update immunization: %w", err)
 			}
 		}
 	}
@@ -249,6 +287,43 @@ func measurementFromInput(in domain.MeasurementInput) *Measurement {
 		LengthMM:            in.LengthMM,
 		HeadCircumferenceMM: in.HeadCircumferenceMM,
 	}
+}
+
+func immunizationInputFromEvent(ev Event) domain.ImmunizationInput {
+	in := domain.ImmunizationInput{}
+	if ev.Immunization != nil {
+		im := ev.Immunization
+		in.VaccineCode = im.VaccineCode
+		in.DoseNo = im.DoseNo
+		in.Facility = derefStringPtr(im.Facility)
+		in.BatchNo = derefStringPtr(im.BatchNo)
+		in.Route = derefStringPtr(im.Route)
+		in.Site = derefStringPtr(im.Site)
+		in.Provider = derefStringPtr(im.Provider)
+	}
+	if ev.Note != nil {
+		in.Note = *ev.Note
+	}
+	return in
+}
+
+func immunizationFromInput(in domain.ImmunizationInput) *Immunization {
+	return &Immunization{
+		VaccineCode: in.VaccineCode,
+		DoseNo:      in.DoseNo,
+		Facility:    strPtrOrNil(in.Facility),
+		BatchNo:     strPtrOrNil(in.BatchNo),
+		Route:       strPtrOrNil(in.Route),
+		Site:        strPtrOrNil(in.Site),
+		Provider:    strPtrOrNil(in.Provider),
+	}
+}
+
+func derefStringPtr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 func feedingInputFromEvent(ev Event) domain.FeedingInput {
