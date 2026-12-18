@@ -536,11 +536,11 @@ Use indicator weight (default), length, head or bmi. The child's sex must be rec
 
 - Record only what the parent or clinician observed. achieved_at is the local date YYYY-MM-DD the parent says it happened; omit it when not stated (noted today, never guessed).
 - observed_by is parent (default) or clinician. A milestone can be recorded once per child; a repeat returns conflict — use correct_event with a milestone payload to amend it.
-- This is a surveillance checklist / screening prompt, never a diagnosis. Never tell a parent a missing item means delayed development.`
+- This is a surveillance checklist / screening prompt, not a diagnosis. An unobserved item is a prompt to discuss with the clinician at the next checkup, never a finding of delayed development.`
 
 	descMilestoneStatus = `Return the child's developmental milestone checklist at a local date: items grouped into observed | not_observed | upcoming, with the original CDC English text and Indonesian working translation (KPSP is Indonesian original only), band due date, source line and recorded event details.
 
-- not_observed means "belum terlihat — sampaikan saat kontrol berikutnya" (not yet seen — mention at the next checkup). Never relabel it as delayed, never compute a percentage score, and never present this as a diagnosis.
+- not_observed means "belum terlihat — sampaikan saat kontrol berikutnya" (not yet seen — mention at the next checkup). The status key and label are descriptive: never relabel it as delayed, never compute a percentage score, and never present this as a diagnosis. Official source text (such as KPSP "Penyimpangan") is kept verbatim.
 - Age bands use chronological age in completed calendar months. For a preterm birth (GA < 37w0d) under 24 months chronological, a labelled corrected age is included as a secondary field.
 - include_upcoming (default true) surfaces the next band's items only when that band is within the upcoming window (30 days).
 - source (optional) filters to cdc (CDC 2022) or kpsp (KPSP); omit it for both.`
@@ -550,15 +550,15 @@ Use indicator weight (default), length, head or bmi. The child's sex must be rec
 - Record only what was stated: omit facility when unknown. A checkup_code can be recorded once per child; amend with correct_event instead of a second row.
 - A recorded checkup is what turns a schedule row to done. Recording a measurement or immunisation in the same window does NOT complete the checkup.`
 
-	descCheckupStatus = `Return the child's checkup/schedule status at a local date: every Kemenkes/Buku KIA and Bright Futures item with window start/end, window_source, status (done | window_open | due | upcoming | not_recorded), what/why text, source line, the recorded event, and an evidence list of immunisation/measurement events inside the window.
+	descCheckupStatus = `Return the child's checkup/schedule status at a local date: every Kemenkes/Buku KIA and Bright Futures item with window start/end, window_source, status (done | window_open | due | upcoming | not_recorded), what/why text, source line, the recorded event, and an evidence list of immunisation/measurement events inside the window. Hour-based Buku KIA windows also carry window_start_at/window_end_at as RFC3339 timestamps.
 
 - done comes only from a recorded checkup event. Evidence events are listed separately and never complete a checkup.
 - A closed window with no record is not_recorded ("tidak ada catatan; bila sudah dilakukan, catat") — never done and never silently overdue.
-- Bright Futures visits and derived screening rows carry window_source "tracker_convention": due at the visit age and open until the next scheduled item (the last KPSP band closes at 66 months; bf_5y closes at the 6-year visit, 72 months). That split is the tracker's convention, not AAP's.
+- Hour-based source windows apply only to buku_kia_2024 rows. Bright Futures visits and derived screening rows carry window_source "tracker_convention": due at the visit age and open until the next scheduled item (bf_3_5d is due at birth+72h and stays tracker_convention; the last KPSP band closes at 66 months; bf_5y closes at the 6-year visit, 72 months). That split is the tracker's convention, not AAP's.
 - include_weigh (default false) includes the 60 monthly weighing rows and allows a weigh row to be selected as next. next is the earliest window_open/due/upcoming item, else the earliest not_recorded row.`
 
-	descGuidance = `Return the age-matched parent guidance cards (feeding, sleep, oral, iron, vitamin_d) for the child's completed calendar months at a local date. Several cards may match one topic (for example safe sleep has two). Each card carries the Indonesian text, source line with title and URL, and a conflict_note where professional and national-programme guidance differ.
+	descGuidance = `Return the age-matched parent guidance cards (feeding, sleep, oral, iron, vitamin_d) for the child's completed calendar months at a local date. Several cards may match one topic (for example safe sleep has two). Each card carries the Indonesian text, source line with title and URL, and where professional and national-programme guidance differ, conflict_note (English) and conflict_note_id (Indonesian; prefer it in Indonesian replies).
 
-- Cards are general parent information from the cited sources, not a diagnosis or prescription. Present conflict_note neutrally if asked about supplements.
+- Cards are general parent information from the cited sources, not a diagnosis or prescription. Present conflict_note/conflict_note_id neutrally if asked about supplements.
 - Age filtering is half-open [age_min_months, age_max_months); an open-ended card has no max.`
 )

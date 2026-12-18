@@ -121,21 +121,28 @@ for reads as well as writes.
 | `get_checkup_status` | Checkup windows, status, source line, next item, evidence |
 | `get_guidance` | Age-matched parent guidance cards with source lines |
 
-Milestones/checkups/guidance (schema 7, v1.4.0): the reference seed is CDC 2022
+Milestones/checkups/guidance (schema 8, v1.4.1): the reference seed is CDC 2022
 (159 items), KPSP Permenkes 66/2014 (138 items; the 42- and 48-month forms print
 9 each), Bright Futures 2025 + Buku KIA 2024 (96 checkup rows) and 12 guidance
-cards in 5 topics. Status words are descriptive: `not_observed` is "belum
-terlihat — sampaikan saat kontrol berikutnya", a closed window with no record is
-`not_recorded` ("tidak ada catatan"), and `done` comes only from a recorded
-checkup event — immunisation/measurement events inside a window are `evidence`
-and never complete it. Bright Futures visits (and derived KPSP screening rows)
-are due at the nominal age and open until the next scheduled item, labelled
-`window_source: "tracker_convention"`. CLI: `newborn milestones [--json]
+cards in 5 topics. Status keys and labels are descriptive: `not_observed` is
+"belum terlihat — sampaikan saat kontrol berikutnya", a closed window with no
+record is `not_recorded` ("tidak ada catatan"), and `done` comes only from a
+recorded checkup event — immunisation/measurement events inside a window are
+`evidence` and never complete it. Bright Futures visits (and derived KPSP
+screening rows) are due at the nominal age and open until the next scheduled
+item, labelled `window_source: "tracker_convention"`; `bf_3_5d` is due at
+birth+72h (its seeded hours are 72/120) and stays `tracker_convention`. Only
+hour-based `buku_kia_2024` rows carry `window_start_at`/`window_end_at` (RFC3339
+timestamps alongside the date-only bounds). Status wording avoids diagnostic
+claims in the tracker's own labels and notes, while official source terms (KPSP
+"Penyimpangan", the Permenkes title) are kept verbatim from the cited documents.
+CLI: `newborn milestones [--json]
 [--as-of] [--source cdc|kpsp]`, `newborn checkups [--json] [--as-of]
-[--include-weigh]`, `newborn guidance [--json] [--as-of]`. Details:
-`docs/PHASE3-IMPLEMENTATION.md`.
+[--include-weigh]`, `newborn guidance [--json] [--as-of]`. CLI human output is
+Indonesian with fixed Indonesian notes; the English `notes` stay JSON/MCP-only.
+Details: `docs/PHASE3-IMPLEMENTATION.md`.
 
-### Immunization semantics
+### Immunisation semantics
 
 `get_immunization_status` evaluates the seeded **Kemenkes RI** schedule
 (`kemenkes_2024_amended_2026`, default) or the **IDAI 2027** comparison schedule

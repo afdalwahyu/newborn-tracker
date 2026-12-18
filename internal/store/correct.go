@@ -80,12 +80,10 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 			}
 			baby, err := s.GetBaby(ctx)
 			if err != nil {
-				return RecordResult{}, err
+				return RecordResult{}, fmt.Errorf("get baby for correction: %w", err)
 			}
-			if c.OccurredAt.Before(baby.BirthAt) {
-				return RecordResult{}, &domain.ValidationError{Field: "occurred_at", Code: "out_of_range",
-					Message: fmt.Sprintf("occurred_at %s is before the birth time %s",
-						c.OccurredAt.In(s.loc).Format(time.RFC3339), baby.BirthAt.In(s.loc).Format(time.RFC3339))}
+			if err := s.validateOccurredAtNotBeforeBirth(*c.OccurredAt, baby.BirthAt); err != nil {
+				return RecordResult{}, err
 			}
 			next.OccurredAt = c.OccurredAt.In(s.loc)
 		}
@@ -154,37 +152,29 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 			if err := domain.ValidateMilestone(in); err != nil {
 				return RecordResult{}, err
 			}
-			var ref int
-			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ref_milestone WHERE code = ?`, in.MilestoneCode).Scan(&ref); err != nil {
+			if err := s.requireMilestoneCode(ctx, in.MilestoneCode); err != nil {
 				return RecordResult{}, err
 			}
-			if ref == 0 {
-				return RecordResult{}, &domain.ValidationError{Field: "milestone_code", Code: "not_found",
-					Message: fmt.Sprintf("unknown milestone_code %q; read the available codes from get_milestone_status", in.MilestoneCode)}
-			}
 			if cur.Milestone == nil || in.MilestoneCode != cur.Milestone.MilestoneCode {
-				var existingID string
-				err := s.db.QueryRowContext(ctx,
-					`SELECT e.id FROM events e JOIN milestone m ON m.event_id = e.id
-					 WHERE m.milestone_code = ? AND e.status = 'active' AND e.id <> ?
-					 ORDER BY e.occurred_at, e.id LIMIT 1`,
-					in.MilestoneCode, eventID).Scan(&existingID)
-				if err == nil {
+				if existingID, ok, err := s.milestoneConflict(ctx, in.MilestoneCode, eventID); err != nil {
+					return RecordResult{}, err
+				} else if ok {
 					return RecordResult{}, fmt.Errorf("%w: milestone %s is already recorded for this child (event %s); void or change one of the records instead",
 						ErrConflict, in.MilestoneCode, existingID)
-				}
-				if !errors.Is(err, sql.ErrNoRows) {
-					return RecordResult{}, err
 				}
 			}
 			baby, err := s.GetBaby(ctx)
 			if err != nil {
-				return RecordResult{}, err
+				return RecordResult{}, fmt.Errorf("get baby for milestone correction: %w", err)
 			}
 			if err := s.validateAchievedAt(in.AchievedAt, baby, now); err != nil {
 				return RecordResult{}, err
 			}
-			next.Milestone = milestoneFromInput(in)
+			if c.Note == nil && in.Note != "" {
+				note := in.Note
+				next.Note = &note
+			}
+			next.Milestone = s.milestoneFromInput(in)
 		case domain.KindCheckup:
 			if c.Feeding != nil || c.Diaper != nil || c.Measurement != nil || c.Immunization != nil || c.Milestone != nil {
 				return RecordResult{}, &domain.ValidationError{Field: "checkup", Code: "kind_mismatch",
@@ -197,28 +187,20 @@ func (s *Store) CorrectEvent(ctx context.Context, opt RecordOptions, eventID str
 			if err := domain.ValidateCheckup(in); err != nil {
 				return RecordResult{}, err
 			}
-			var ref int
-			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ref_checkup WHERE code = ?`, in.CheckupCode).Scan(&ref); err != nil {
+			if err := s.requireCheckupCode(ctx, in.CheckupCode); err != nil {
 				return RecordResult{}, err
 			}
-			if ref == 0 {
-				return RecordResult{}, &domain.ValidationError{Field: "checkup_code", Code: "not_found",
-					Message: "unknown checkup_code " + in.CheckupCode}
-			}
 			if cur.Checkup == nil || in.CheckupCode != cur.Checkup.CheckupCode {
-				var existingID string
-				err := s.db.QueryRowContext(ctx,
-					`SELECT e.id FROM events e JOIN checkup c ON c.event_id = e.id
-					 WHERE c.checkup_code = ? AND e.status = 'active' AND e.id <> ?
-					 ORDER BY e.occurred_at, e.id LIMIT 1`,
-					in.CheckupCode, eventID).Scan(&existingID)
-				if err == nil {
+				if existingID, ok, err := s.checkupConflict(ctx, in.CheckupCode, eventID); err != nil {
+					return RecordResult{}, err
+				} else if ok {
 					return RecordResult{}, fmt.Errorf("%w: checkup %s is already recorded for this child (event %s); void or change one of the records instead",
 						ErrConflict, in.CheckupCode, existingID)
 				}
-				if !errors.Is(err, sql.ErrNoRows) {
-					return RecordResult{}, err
-				}
+			}
+			if c.Note == nil && in.Note != "" {
+				note := in.Note
+				next.Note = &note
 			}
 			next.Checkup = checkupFromInput(in)
 		}
@@ -445,10 +427,10 @@ func (s *Store) milestoneInputFromEvent(ev Event) domain.MilestoneInput {
 	return in
 }
 
-func milestoneFromInput(in domain.MilestoneInput) *Milestone {
+func (s *Store) milestoneFromInput(in domain.MilestoneInput) *Milestone {
 	m := &Milestone{MilestoneCode: in.MilestoneCode, ObservedBy: in.ObservedBy}
 	if in.AchievedAt != nil {
-		ds := in.AchievedAt.Format("2006-01-02")
+		ds := s.localDate(*in.AchievedAt)
 		m.AchievedAt = &ds
 	}
 	return m
