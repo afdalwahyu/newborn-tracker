@@ -56,17 +56,18 @@ type Measurement struct {
 
 // Event is a stored tracker event with its kind-specific detail.
 type Event struct {
-	EventID     string       `json:"event_id"`
-	Kind        string       `json:"kind"`
-	OccurredAt  time.Time    `json:"occurred_at"`
-	RecordedAt  time.Time    `json:"recorded_at"`
-	RecordedBy  RecordedBy   `json:"recorded_by"`
-	Status      string       `json:"status"`
-	Revision    int          `json:"revision"`
-	Note        *string      `json:"note,omitempty"`
-	Feeding     *Feeding     `json:"feeding,omitempty"`
-	Diaper      *Diaper      `json:"diaper,omitempty"`
-	Measurement *Measurement `json:"measurement,omitempty"`
+	EventID      string        `json:"event_id"`
+	Kind         string        `json:"kind"`
+	OccurredAt   time.Time     `json:"occurred_at"`
+	RecordedAt   time.Time     `json:"recorded_at"`
+	RecordedBy   RecordedBy    `json:"recorded_by"`
+	Status       string        `json:"status"`
+	Revision     int           `json:"revision"`
+	Note         *string       `json:"note,omitempty"`
+	Feeding      *Feeding      `json:"feeding,omitempty"`
+	Diaper       *Diaper       `json:"diaper,omitempty"`
+	Measurement  *Measurement  `json:"measurement,omitempty"`
+	Immunization *Immunization `json:"immunization,omitempty"`
 }
 
 // RecordResult is returned by the record/correct operations.
@@ -606,6 +607,28 @@ func (s *Store) loadDetail(ctx context.Context, ev *Event) error {
 		m.LengthMM = intPtr(length)
 		m.HeadCircumferenceMM = intPtr(head)
 		ev.Measurement = &m
+	case domain.KindImmunization:
+		var (
+			im                                   Immunization
+			scheduleID                           sql.NullString
+			offSchedule                          int
+			facility, batchNo, route, site, prov sql.NullString
+		)
+		err := s.db.QueryRowContext(ctx,
+			`SELECT vaccine_code, dose_no, schedule_id, off_schedule, facility, batch_no, route, site, provider
+			 FROM immunization WHERE event_id = ?`, ev.EventID).
+			Scan(&im.VaccineCode, &im.DoseNo, &scheduleID, &offSchedule, &facility, &batchNo, &route, &site, &prov)
+		if err != nil {
+			return fmt.Errorf("load immunization %s: %w", ev.EventID, err)
+		}
+		im.ScheduleID = strPtr(scheduleID)
+		im.OffSchedule = offSchedule != 0
+		im.Facility = strPtr(facility)
+		im.BatchNo = strPtr(batchNo)
+		im.Route = strPtr(route)
+		im.Site = strPtr(site)
+		im.Provider = strPtr(prov)
+		ev.Immunization = &im
 	}
 	return nil
 }

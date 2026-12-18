@@ -96,17 +96,34 @@ writes.
 
 ---
 
-## The seven tools
+## The tools
 
 | Tool | Purpose |
 | --- | --- |
 | `record_feeding` | One feeding episode: breastfeeding attempt, bottle, or both |
 | `record_diaper` | One diaper change, with an explicit classification |
 | `record_measurement` | One growth measurement: weight, length, head circumference (each optional) |
+| `record_immunization` | One vaccine dose (vaccine_code, dose_no, optional facility/batch/route/site/provider) |
 | `get_daily_summary` | Totals + chronological timeline for one local day |
 | `query_events` | Paged historical rows, with `event_id` for corrections |
 | `correct_event` | Amend or void a record; history is preserved |
 | `get_baby_profile` | Profile facts and the authorized parents |
+| `assess_growth` | Descriptive WHO z-scores for one measurement |
+| `get_growth_chart` | WHO percentile curves + the child's measured points |
+| `get_immunization_status` | Due/overdue/optional doses, next due, catch-up hints |
+
+### Immunization semantics
+
+`get_immunization_status` evaluates the seeded **Kemenkes RI** schedule
+(`kemenkes_2024_amended_2026`, default) or the **IDAI 2027** comparison schedule
+(`idai_2027`) against the local birth date and an optional `as_of` date. Every
+dose carries its `source_ref`; the Kemenkes version stores the "RANCANGAN"
+watermark caveat in its notes. Optional vaccines (IDAI pilihan, plus JE outside
+endemic areas) are listed separately and never mixed into the due list. A late
+dose reports `catch_up` with the official minimum interval, maximum age, basis
+and `earliest_next_date`; the rule is continue, never restart, and no interval is
+invented when the annex has no row. `newborn immunization [--json]
+[--schedule id] [--as-of YYYY-MM-DD]` prints the same result for the dashboard.
 
 ### Measurement semantics
 
@@ -167,6 +184,12 @@ feeding           mode, side, duration, transfer_status, latch/swallow, observat
 feeding_amount    kind, amount_ml (NULL = unknown), notes
 diaper            classification
 measurement       weight_g, length_mm, head_circumference_mm (each NULL = not measured)
+immunization      vaccine_code, dose_no, schedule_id, off_schedule, facility, batch_no,
+                  route, site, provider
+ref_source        guideline documents (title, publisher, issued, url, retrieved_at, sha256)
+ref_schedule_version  versioned schedule (Kemenkes default, IDAI comparison)
+ref_vaccine_dose  one row per (schedule, vaccine_code, dose_no) with age band + source_ref
+ref_catchup_rule  official catch-up intervals and maximum ages + source_ref
 event_revisions   full before/after JSON per correction, with reason and author
 audit_log         every mutation with actor, chat and message ids
 ```
@@ -227,9 +250,11 @@ identifiers — never notes, observations or amounts.
 ## Layout
 
 ```
-cmd/newborn/                serve | mcp | migrate | backup | export | verify | healthcheck | parents | profile
+cmd/newborn/                serve | mcp | migrate | backup | export | verify | healthcheck | parents | profile | growth | immunization
 internal/domain/            vocabulary + validation rules (no I/O)
 internal/store/             SQLite: migrations, events, corrections, summaries, audit
+internal/immunization/      pure schedule/status/catch-up computation (no I/O)
+internal/growth/            WHO LMS z-scores and chart series
 internal/identity/          HMAC envelope signing/verification
 internal/mcpserver/         MCP tools, schemas, auth wrapper, responses
 internal/backup/            VACUUM INTO snapshots, verification, pruning

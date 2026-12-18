@@ -15,13 +15,14 @@ import (
 type Kind string
 
 const (
-	KindFeeding     Kind = "feeding"
-	KindDiaper      Kind = "diaper"
-	KindMeasurement Kind = "measurement"
+	KindFeeding      Kind = "feeding"
+	KindDiaper       Kind = "diaper"
+	KindMeasurement  Kind = "measurement"
+	KindImmunization Kind = "immunization"
 )
 
 func (k Kind) Valid() bool {
-	return k == KindFeeding || k == KindDiaper || k == KindMeasurement
+	return k == KindFeeding || k == KindDiaper || k == KindMeasurement || k == KindImmunization
 }
 
 // FeedingMode describes how the feed was delivered.
@@ -378,6 +379,76 @@ func ValidateDiaper(in DiaperInput) error {
 	if !in.Classification.Valid() {
 		return verr("classification", "invalid_value",
 			"classification must be one of wet, meconium, transitional, mixed, unknown")
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Immunization input
+// ---------------------------------------------------------------------------
+
+// ImmunizationInput is one recorded vaccination. dose_no is explicit, never
+// inferred from order, and vaccine_code is a stable lowercase slug shared with
+// the reference schedule (e.g. hepb, bcg, bopv, dpthbhibipv, pcv, rv, mr).
+type ImmunizationInput struct {
+	VaccineCode string
+	DoseNo      int
+	Facility    string
+	BatchNo     string
+	Route       string
+	Site        string
+	Provider    string
+	Note        string
+}
+
+// NormalizeImmunization trims every free-text field and returns a cleaned copy.
+// Blank optional fields become "", which the store maps to SQL NULL.
+func NormalizeImmunization(in ImmunizationInput) ImmunizationInput {
+	out := in
+	out.VaccineCode = strings.ToLower(strings.TrimSpace(out.VaccineCode))
+	out.Facility = strings.TrimSpace(out.Facility)
+	out.BatchNo = strings.TrimSpace(out.BatchNo)
+	out.Route = strings.TrimSpace(out.Route)
+	out.Site = strings.TrimSpace(out.Site)
+	out.Provider = strings.TrimSpace(out.Provider)
+	out.Note = strings.TrimSpace(out.Note)
+	return out
+}
+
+// ValidateImmunization requires a non-empty lowercase slug vaccine_code and a
+// non-negative dose number. Facility, batch, route, site and provider are
+// optional; when supplied they are trimmed and bounded to a sane length.
+func ValidateImmunization(in ImmunizationInput) error {
+	code := strings.TrimSpace(in.VaccineCode)
+	if code == "" {
+		return verr("vaccine_code", "required", "vaccine_code is required (e.g. hepb, bcg, bopv, dpthbhibipv, pcv, rv, mr)")
+	}
+	if len(code) > 40 {
+		return verr("vaccine_code", "out_of_range", "vaccine_code must be at most 40 characters")
+	}
+	for _, r := range code {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' && r != '-' {
+			return verr("vaccine_code", "invalid_value",
+				"vaccine_code must be a lowercase slug (a-z, 0-9, _ or -), got %q", in.VaccineCode)
+		}
+	}
+	if in.DoseNo < 0 {
+		return verr("dose_no", "out_of_range", "dose_no must be 0 or greater (0 = birth dose such as HB-0)")
+	}
+	for _, txt := range []struct {
+		field string
+		val   string
+	}{
+		{"facility", in.Facility},
+		{"batch_no", in.BatchNo},
+		{"route", in.Route},
+		{"site", in.Site},
+		{"provider", in.Provider},
+		{"note", in.Note},
+	} {
+		if len([]rune(strings.TrimSpace(txt.val))) > 500 {
+			return verr(txt.field, "out_of_range", "%s must be at most 500 characters", txt.field)
+		}
 	}
 	return nil
 }

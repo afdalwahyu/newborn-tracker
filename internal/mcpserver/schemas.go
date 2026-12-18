@@ -144,6 +144,77 @@ const recordMeasurementSchema = `{
   "additionalProperties": false
 }`
 
+const immunizationProperties = `"vaccine_code": {
+    "type": "string",
+    "maxLength": 40,
+    "description": "Stable lowercase slug matching the reference schedule: hepb, bcg, bopv, dpthbhibipv (hexavalent DPT-HB-Hib-IPV), dpthib (pentavalent/DPT-containing booster), pcv, rv, mr, je; IDAI also uses ipv, dpt; optional vaccines: influenza, varicella, hepa, typhoid, dengue, mmr. Read the exact code from get_immunization_status."
+  },
+  "dose_no": {
+    "type": "integer",
+    "minimum": 0,
+    "description": "Explicit series position as printed on the record; 0 is the birth dose (HB-0). Never infer a dose number from the order doses were reported."
+  },
+  "occurred_at": {
+    "type": "string",
+    "description": "When the vaccine was GIVEN, if not now. RFC3339 with offset (2026-11-22T09:00:00+07:00), or a local time in the household timezone (2026-11-22T09:00, 2026-11-22 09:00, or 09:00 for today)."
+  },
+  "facility": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Where it was given (puskesmas, posyandu, clinic, hospital). Omit when not stated."
+  },
+  "batch_no": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Vaccine batch/lot number as printed on the vial or card. Omit when not stated."
+  },
+  "route": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Route as recorded (e.g. Intramuskular, Subkutan, Oral, Intrakutan). Omit when not stated."
+  },
+  "site": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Injection/administration site as recorded (e.g. paha kiri). Omit when not stated."
+  },
+  "provider": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Who administered it (name or role). Omit when not stated."
+  },
+  "note": {
+    "type": "string",
+    "maxLength": 500,
+    "description": "Short free-text note that does not fit the structured fields."
+  }`
+
+const recordImmunizationSchema = `{
+  "type": "object",
+  "properties": {
+    ` + immunizationProperties + `,
+    ` + identitySchema + `
+  },
+  "required": ["vaccine_code", "dose_no"],
+  "additionalProperties": false
+}`
+
+const getImmunizationStatusSchema = `{
+  "type": "object",
+  "properties": {
+    "schedule_id": {
+      "type": "string",
+      "description": "Reference schedule to evaluate: kemenkes_2024_amended_2026 (default, national programme) or idai_2027 (IDAI comparison + optional vaccines). Omit for the default."
+    },
+    "as_of": {
+      "type": "string",
+      "description": "Local date to evaluate the schedule at, YYYY-MM-DD (or RFC3339). Omit for today."
+    },
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
 const recordDiaperSchema = `{
   "type": "object",
   "properties": {
@@ -180,7 +251,8 @@ const queryEventsSchema = `{
   "properties": {
     "from_date": {"type": "string", "description": "First local day to include, YYYY-MM-DD. Defaults to 7 days before to_date."},
     "to_date": {"type": "string", "description": "Last local day to include, YYYY-MM-DD. Defaults to today."},
-    "kind": {"type": "string", "enum": ["feeding", "diaper", "measurement", "all"], "description": "Filter by event kind. Default all."},
+    "kind": {
+      "type": "string", "enum": ["feeding", "diaper", "measurement", "immunization", "all"], "description": "Filter by event kind. Default all."},
     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Page size, default 50."},
     "offset": {"type": "integer", "minimum": 0, "description": "Rows to skip, for paging. Default 0."},
     "include_void": {"type": "boolean", "description": "Include events that were voided by a correction. Default false."},
@@ -223,6 +295,13 @@ const correctEventSchema = `{
       "type": "object",
       "description": "Replacement growth measurement payload — send the COMPLETE corrected measurement, not just the changed field. Only for measurement events.",
       "properties": {` + measurementProperties + `},
+      "additionalProperties": false
+    },
+    "immunization": {
+      "type": "object",
+      "description": "Replacement immunization payload — send the COMPLETE corrected dose (vaccine_code and dose_no are required), not just the changed field. Only for immunization events.",
+      "properties": {` + immunizationProperties + `},
+      "required": ["vaccine_code", "dose_no"],
       "additionalProperties": false
     },
     "note": {"type": "string", "maxLength": 500},
@@ -312,4 +391,18 @@ Read the response carefully before speaking: counts describe RECORDED events onl
 	descGrowthChart = `Return the data needed to draw a WHO growth chart: the child's measured points (value, z-score, percentile, age in days) and the WHO reference percentile curves (3rd, 15th, 50th, 85th, 97th).
 
 Use indicator weight (default), length, head or bmi. The child's sex must be recorded as male or female; otherwise the response says the chart is unavailable and why — never substitute a default sex.`
+
+	descRecordImmunization = `Record ONE immunisation dose the child received. vaccine_code and dose_no are required; dose_no is the series position printed on the card (0 = birth dose HB-0), never inferred from the order doses are reported.
+
+- Record only what the parent or card states. Omit facility/batch_no/route/site/provider when not stated — omitted means "not recorded", never a guess.
+- The dose is matched against the default Kemenkes schedule and returned with matched=true; an unmatched code/dose is still stored with off_schedule=true instead of being rejected.
+- To learn the schedule's vaccine codes and which dose is next, call get_immunization_status first.
+- Report each dose once as one call: an identical retry returns the original event with duplicate=true.`
+
+	descImmunizationStatus = `Return the child's immunisation schedule status at a local date: for every dose, its due_date, window_end, status (given | due | overdue | not_yet_due | optional | missed), given event details and catch-up hint; plus next_due, the overdue list and the optional-vaccine list.
+
+- Default schedule is the national Kemenkes programme (kemenkes_2024_amended_2026); pass schedule_id="idai_2027" for the IDAI comparison and optional vaccines. Never assume a US CDC schedule.
+- Dates are calendar-based from the local birth date; optional vaccines are listed separately and never mixed into the due list.
+- A late dose carries a catch_up object (minimum interval, maximum age, basis, earliest_next_date) and the rule is continue, never restart. When no official catch-up rule exists the hint is omitted rather than invented.
+- This reports the schedule position only; it does not decide whether a vaccine is medically appropriate for this child.`
 )

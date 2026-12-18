@@ -64,6 +64,44 @@ func (a measurementArg) toDomain() domain.MeasurementInput {
 	return in
 }
 
+type immunizationArg struct {
+	VaccineCode string  `json:"vaccine_code"`
+	DoseNo      int     `json:"dose_no"`
+	OccurredAt  *string `json:"occurred_at"`
+	Facility    *string `json:"facility"`
+	BatchNo     *string `json:"batch_no"`
+	Route       *string `json:"route"`
+	Site        *string `json:"site"`
+	Provider    *string `json:"provider"`
+	Note        *string `json:"note"`
+}
+
+func (a immunizationArg) toDomain() domain.ImmunizationInput {
+	in := domain.ImmunizationInput{
+		VaccineCode: a.VaccineCode,
+		DoseNo:      a.DoseNo,
+	}
+	if a.Facility != nil {
+		in.Facility = *a.Facility
+	}
+	if a.BatchNo != nil {
+		in.BatchNo = *a.BatchNo
+	}
+	if a.Route != nil {
+		in.Route = *a.Route
+	}
+	if a.Site != nil {
+		in.Site = *a.Site
+	}
+	if a.Provider != nil {
+		in.Provider = *a.Provider
+	}
+	if a.Note != nil {
+		in.Note = *a.Note
+	}
+	return in
+}
+
 func decodeArgs(req mcp.CallToolRequest, target any) *toolError {
 	raw := req.GetArguments()
 	b, err := json.Marshal(raw)
@@ -189,6 +227,68 @@ func (s *Server) handleRecordMeasurement(ctx context.Context, c *caller, req mcp
 	}, nil
 }
 
+// ---------------------------------------------------------------------------
+// record_immunization
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleRecordImmunization(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args immunizationArg
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	occurred, te := parseOccurredAt(derefString(args.OccurredAt), s.store.Location(), c.now)
+	if te != nil {
+		return nil, te
+	}
+	res, err := s.store.RecordImmunization(ctx, store.RecordOptions{
+		Actor: c.actor, OccurredAt: occurred, OccurredAtExplicit: explicit(args.OccurredAt), Now: c.now,
+	}, args.toDomain())
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	offSchedule := res.Event.Immunization != nil && res.Event.Immunization.OffSchedule
+	return map[string]any{
+		"duplicate":    res.Duplicate,
+		"event":        res.Event,
+		"message":      confirmation(res),
+		"matched":      !offSchedule,
+		"off_schedule": offSchedule,
+	}, nil
+}
+
+// ---------------------------------------------------------------------------
+// get_immunization_status
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleImmunizationStatus(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args struct {
+		ScheduleID *string `json:"schedule_id"`
+		AsOf       *string `json:"as_of"`
+	}
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	loc := s.store.Location()
+	asOf := c.now
+	if raw := strings.TrimSpace(derefString(args.AsOf)); raw != "" {
+		if t, err := time.ParseInLocation("2006-01-02", raw, loc); err == nil {
+			asOf = t
+		} else {
+			parsed, te := parseOccurredAt(raw, loc, c.now)
+			if te != nil {
+				te.Field = "as_of"
+				return nil, te
+			}
+			asOf = parsed
+		}
+	}
+	res, err := s.store.GetImmunizationStatus(ctx, derefString(args.ScheduleID), asOf)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return res, nil
+}
+
 func confirmation(res store.RecordResult) string {
 	who := res.Event.RecordedBy.DisplayName
 	at := res.Event.OccurredAt.Format("15:04")
@@ -272,7 +372,7 @@ func (s *Server) handleQueryEvents(ctx context.Context, c *caller, req mcp.CallT
 		kind = ""
 	}
 	if kind != "" && !domain.Kind(kind).Valid() {
-		return nil, &toolError{Code: "invalid_argument", Field: "kind", Message: "kind must be feeding, diaper, measurement or all"}
+		return nil, &toolError{Code: "invalid_argument", Field: "kind", Message: "kind must be feeding, diaper, measurement, immunization or all"}
 	}
 
 	limit := 50
@@ -325,14 +425,15 @@ func orAll(kind string) string {
 
 func (s *Server) handleCorrectEvent(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
 	var args struct {
-		EventID     string          `json:"event_id"`
-		Reason      string          `json:"reason"`
-		Void        *bool           `json:"void"`
-		OccurredAt  *string         `json:"occurred_at"`
-		Feeding     *feedingArg     `json:"feeding"`
-		Diaper      *diaperArg      `json:"diaper"`
-		Measurement *measurementArg `json:"measurement"`
-		Note        *string         `json:"note"`
+		EventID      string           `json:"event_id"`
+		Reason       string           `json:"reason"`
+		Void         *bool            `json:"void"`
+		OccurredAt   *string          `json:"occurred_at"`
+		Feeding      *feedingArg      `json:"feeding"`
+		Diaper       *diaperArg       `json:"diaper"`
+		Measurement  *measurementArg  `json:"measurement"`
+		Immunization *immunizationArg `json:"immunization"`
+		Note         *string          `json:"note"`
 	}
 	if te := decodeArgs(req, &args); te != nil {
 		return nil, te
@@ -369,6 +470,13 @@ func (s *Server) handleCorrectEvent(ctx context.Context, c *caller, req mcp.Call
 		corr.Measurement = &in
 		if args.Measurement.Note != nil && corr.Note == nil {
 			corr.Note = args.Measurement.Note
+		}
+	}
+	if args.Immunization != nil {
+		in := args.Immunization.toDomain()
+		corr.Immunization = &in
+		if args.Immunization.Note != nil && corr.Note == nil {
+			corr.Note = args.Immunization.Note
 		}
 	}
 
