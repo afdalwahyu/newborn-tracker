@@ -24,13 +24,21 @@ type Baby struct {
 	GestationalAge      *string   `json:"gestational_age"`
 	DeliveryMode        *string   `json:"delivery_mode"`
 	DeliveryNotes       *string   `json:"delivery_notes"`
+	Sex                 *string   `json:"sex"`
+	BloodType           *string   `json:"blood_type"`
+	BirthPlace          *string   `json:"birth_place"`
+	BirthHistory        *string   `json:"birth_history"`
+	MedicalHistory      *string   `json:"medical_history"`
+	FamilyHistory       *string   `json:"family_history"`
+	Notes               *string   `json:"notes"`
 	Revision            int       `json:"revision"`
 	CreatedAt           time.Time `json:"created_at"`
 	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 const babyColumns = `id, name, birth_at, birth_weight_g, birth_length_mm, head_circumference_mm,
-	gestational_age_days, delivery_mode, delivery_notes, revision, created_at, updated_at`
+	gestational_age_days, delivery_mode, delivery_notes, revision, created_at, updated_at,
+	sex, blood_type, birth_place, birth_history, medical_history, family_history, notes`
 
 func scanBaby(sc interface{ Scan(...any) error }) (Baby, error) {
 	var (
@@ -38,9 +46,13 @@ func scanBaby(sc interface{ Scan(...any) error }) (Baby, error) {
 		birthAt, createdAt, updatedAt string
 		weight, length, head, gestAge sql.NullInt64
 		deliveryMode, deliveryNotes   sql.NullString
+		sex, bloodType, birthPlace    sql.NullString
+		birthHistory, medicalHistory  sql.NullString
+		familyHistory, notes          sql.NullString
 	)
 	err := sc.Scan(&b.ID, &b.Name, &birthAt, &weight, &length, &head,
-		&gestAge, &deliveryMode, &deliveryNotes, &b.Revision, &createdAt, &updatedAt)
+		&gestAge, &deliveryMode, &deliveryNotes, &b.Revision, &createdAt, &updatedAt,
+		&sex, &bloodType, &birthPlace, &birthHistory, &medicalHistory, &familyHistory, &notes)
 	if err != nil {
 		return Baby{}, err
 	}
@@ -63,6 +75,13 @@ func scanBaby(sc interface{ Scan(...any) error }) (Baby, error) {
 	}
 	b.DeliveryMode = strPtr(deliveryMode)
 	b.DeliveryNotes = strPtr(deliveryNotes)
+	b.Sex = strPtr(sex)
+	b.BloodType = strPtr(bloodType)
+	b.BirthPlace = strPtr(birthPlace)
+	b.BirthHistory = strPtr(birthHistory)
+	b.MedicalHistory = strPtr(medicalHistory)
+	b.FamilyHistory = strPtr(familyHistory)
+	b.Notes = strPtr(notes)
 	return b, nil
 }
 
@@ -156,7 +175,14 @@ func (s *Store) CreateBaby(ctx context.Context, in domain.BabyInput, actor *Acto
 		BirthLengthMM:       in.BirthLengthMM,
 		HeadCircumferenceMM: in.HeadCircumferenceMM,
 		GestationalAgeDays:  in.GestationalAgeDays,
-		DeliveryNotes:       in.DeliveryNotes,
+		DeliveryNotes:       cleanStr(in.DeliveryNotes),
+		Sex:                 cleanStr(sexString(in.Sex)),
+		BloodType:           cleanStr(in.BloodType),
+		BirthPlace:          cleanStr(in.BirthPlace),
+		BirthHistory:        cleanStr(in.BirthHistory),
+		MedicalHistory:      cleanStr(in.MedicalHistory),
+		FamilyHistory:       cleanStr(in.FamilyHistory),
+		Notes:               cleanStr(in.Notes),
 		Revision:            1,
 	}
 	if in.DeliveryMode != nil {
@@ -164,10 +190,12 @@ func (s *Store) CreateBaby(ctx context.Context, in domain.BabyInput, actor *Acto
 		b.DeliveryMode = &dm
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO baby (`+babyColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO baby (`+babyColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		b.ID, b.Name, formatTime(b.BirthAt), nullInt(b.BirthWeightG), nullInt(b.BirthLengthMM),
 		nullInt(b.HeadCircumferenceMM), b.GestationalAgeDays, nullStr(b.DeliveryMode),
-		nullStr(b.DeliveryNotes), b.Revision, formatTime(now), formatTime(now)); err != nil {
+		nullStr(b.DeliveryNotes), b.Revision, formatTime(now), formatTime(now),
+		nullStr(b.Sex), nullStr(b.BloodType), nullStr(b.BirthPlace), nullStr(b.BirthHistory),
+		nullStr(b.MedicalHistory), nullStr(b.FamilyHistory), nullStr(b.Notes)); err != nil {
 		return Baby{}, fmt.Errorf("insert baby: %w", err)
 	}
 
@@ -233,8 +261,29 @@ func (s *Store) UpdateBaby(ctx context.Context, in domain.BabyInput, actor *Acto
 		changed = append(changed, "delivery_mode")
 	}
 	if in.DeliveryNotes != nil {
-		next.DeliveryNotes = in.DeliveryNotes
+		next.DeliveryNotes = cleanStr(in.DeliveryNotes)
 		changed = append(changed, "delivery_notes")
+	}
+	if in.Sex != nil {
+		next.Sex = cleanStr(sexString(in.Sex))
+		changed = append(changed, "sex")
+	}
+	for _, f := range []struct {
+		name string
+		in   *string
+		dst  **string
+	}{
+		{"blood_type", in.BloodType, &next.BloodType},
+		{"birth_place", in.BirthPlace, &next.BirthPlace},
+		{"birth_history", in.BirthHistory, &next.BirthHistory},
+		{"medical_history", in.MedicalHistory, &next.MedicalHistory},
+		{"family_history", in.FamilyHistory, &next.FamilyHistory},
+		{"notes", in.Notes, &next.Notes},
+	} {
+		if f.in != nil {
+			*f.dst = cleanStr(f.in)
+			changed = append(changed, f.name)
+		}
 	}
 	if len(changed) == 0 {
 		return cur, nil
@@ -244,23 +293,25 @@ func (s *Store) UpdateBaby(ctx context.Context, in domain.BabyInput, actor *Acto
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE baby SET name = ?, birth_at = ?, birth_weight_g = ?, birth_length_mm = ?,
 			head_circumference_mm = ?, gestational_age_days = ?, delivery_mode = ?,
-			delivery_notes = ?, revision = ?, updated_at = ? WHERE id = ?`,
+			delivery_notes = ?, revision = ?, updated_at = ?,
+			sex = ?, blood_type = ?, birth_place = ?, birth_history = ?,
+			medical_history = ?, family_history = ?, notes = ? WHERE id = ?`,
 		next.Name, formatTime(next.BirthAt), nullInt(next.BirthWeightG), nullInt(next.BirthLengthMM),
 		nullInt(next.HeadCircumferenceMM), next.GestationalAgeDays, nullStr(next.DeliveryMode),
-		nullStr(next.DeliveryNotes), next.Revision, formatTime(s.now()), next.ID); err != nil {
+		nullStr(next.DeliveryNotes), next.Revision, formatTime(s.now()),
+		nullStr(next.Sex), nullStr(next.BloodType), nullStr(next.BirthPlace), nullStr(next.BirthHistory),
+		nullStr(next.MedicalHistory), nullStr(next.FamilyHistory), nullStr(next.Notes), next.ID); err != nil {
 		return Baby{}, fmt.Errorf("update baby: %w", err)
 	}
 
+	// Full before/after snapshots: a partial audit loses the old value of any
+	// field changed after the first revision.
+	beforeJSON, _ := json.Marshal(cur)
+	afterJSON, _ := json.Marshal(next)
 	if err := insertAudit(ctx, tx, s.now(), "update_baby", "baby", next.ID, actor, map[string]any{
 		"fields_changed": changed,
-		"before": map[string]any{
-			"name": cur.Name, "birth_at": formatTime(cur.BirthAt),
-			"revision": cur.Revision,
-		},
-		"after": map[string]any{
-			"name": next.Name, "birth_at": formatTime(next.BirthAt),
-			"revision": next.Revision,
-		},
+		"before":         string(beforeJSON),
+		"after":          string(afterJSON),
 	}); err != nil {
 		return Baby{}, err
 	}
@@ -275,4 +326,25 @@ func nullInt(p *int) any {
 		return nil
 	}
 	return *p
+}
+
+// cleanStr trims and maps a blank string to nil: an empty value clears the
+// field (NULL = not recorded) instead of storing ”.
+func cleanStr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	s := strings.TrimSpace(*p)
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func sexString(sex *domain.Sex) *string {
+	if sex == nil {
+		return nil
+	}
+	s := string(*sex)
+	return &s
 }

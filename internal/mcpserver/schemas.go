@@ -240,6 +240,33 @@ const getBabyProfileSchema = `{
   "additionalProperties": false
 }`
 
+const assessGrowthSchema = `{
+  "type": "object",
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "description": "Measurement event to assess. Omit to assess the most recent measurement."
+    },
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
+const getGrowthChartSchema = `{
+  "type": "object",
+  "properties": {
+    "indicator": {
+      "type": "string",
+      "enum": ["weight", "length", "head", "bmi"],
+      "description": "Which growth chart: weight-for-age, length/height-for-age, head-circumference-for-age or BMI-for-age. Default weight."
+    },
+    "from_day": {"type": "integer", "minimum": 0, "maximum": 1856, "description": "First age in days to include in the reference curves. Default 0."},
+    "to_day": {"type": "integer", "minimum": 0, "maximum": 1856, "description": "Last age in days to include. Default 1856 (60.98 months)."},
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
 // Tool descriptions are written for an LLM reader: what the tool does, what it
 // must NOT infer, and what a good call looks like.
 const (
@@ -275,4 +302,14 @@ Read the response carefully before speaking: counts describe RECORDED events onl
 	descCorrectEvent = `Correct or void an existing record, preserving audit history. Send the COMPLETE corrected record (the whole feeding payload, not just the changed field) plus a reason in the parent's words. Nothing is deleted: the previous version is kept in event_revisions and the correction is attributed to the parent who sent it. Use void=true only when the record should not have existed at all.`
 
 	descBabyProfile = `Return the baby profile (name, birth date/time, birth measurements, gestational age, delivery information) and the authorized parents. Birth weight/length/head circumference are profile facts, not growth tracking.`
+
+	descAssessGrowth = `Describe where one growth measurement sits against the WHO Child Growth Standards: weight-for-age, length/height-for-age, BMI-for-age, head-circumference-for-age, and weight-for-length or weight-for-height.
+
+- This is DESCRIPTIVE, not diagnostic: it reports a z-score, the WHO cut-off it falls under ("below -2 SD (WHO cut-off)"), and a percentile derived from z. Never turn it into a diagnosis such as "stunted", "malnourished" or "faltering".
+- Requires the child's sex in the profile; with sex missing or unknown every indicator returns not_computed with the reason.
+- Uses corrected age for preterm births (GA < 37w0d) until 24 months chronological, and says so in notes. A missing field is "not recorded", never carried forward.`
+
+	descGrowthChart = `Return the data needed to draw a WHO growth chart: the child's measured points (value, z-score, percentile, age in days) and the WHO reference percentile curves (3rd, 15th, 50th, 85th, 97th).
+
+Use indicator weight (default), length, head or bmi. The child's sex must be recorded as male or female; otherwise the response says the chart is unavailable and why — never substitute a default sex.`
 )

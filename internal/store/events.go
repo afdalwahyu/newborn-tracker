@@ -678,6 +678,51 @@ func (s *Store) QueryEvents(ctx context.Context, f QueryFilter) ([]Event, int, e
 	return out, total, nil
 }
 
+// MeasurementRecord is one growth measurement with the time it belongs to.
+type MeasurementRecord struct {
+	EventID     string      `json:"event_id"`
+	OccurredAt  time.Time   `json:"occurred_at"`
+	Measurement Measurement `json:"measurement"`
+}
+
+// ListMeasurements returns every active measurement event in chronological
+// order. Used by growth assessment and charts; it is not paginated because a
+// growth series is small by nature.
+func (s *Store) ListMeasurements(ctx context.Context) ([]MeasurementRecord, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT e.id, e.occurred_at, m.weight_g, m.length_mm, m.head_circumference_mm
+		 FROM events e JOIN measurement m ON m.event_id = e.id
+		 WHERE e.kind = 'measurement' AND e.status = 'active'
+		 ORDER BY e.occurred_at, e.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MeasurementRecord
+	for rows.Next() {
+		var (
+			rec               MeasurementRecord
+			occurred          string
+			weight, len, head sql.NullInt64
+		)
+		if err := rows.Scan(&rec.EventID, &occurred, &weight, &len, &head); err != nil {
+			return nil, err
+		}
+		t, err := parseTime(occurred)
+		if err != nil {
+			return nil, err
+		}
+		rec.OccurredAt = t.In(s.loc)
+		rec.Measurement = Measurement{
+			WeightG:             intPtr(weight),
+			LengthMM:            intPtr(len),
+			HeadCircumferenceMM: intPtr(head),
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
 // EventJSON is used for audit snapshots.
 func (e Event) EventJSON() string {
 	b, err := json.Marshal(e)
