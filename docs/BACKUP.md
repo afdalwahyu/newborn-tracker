@@ -88,7 +88,7 @@ rsync -av --delete backups/ user@other-host:/srv/newborn-backups/
 A one-line cron entry on the host is enough:
 
 ```
-15 3 * * * cd /root/newborn-tracker/deploy && rsync -a backups/ backup-host:/srv/newborn-backups/
+15 3 * * * cd /opt/newborn-tracker/deploy && rsync -a backups/ backup-host:/srv/newborn-backups/
 ```
 
 ## What is *not* in a snapshot

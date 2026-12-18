@@ -57,7 +57,9 @@ def read_table(path):
 
 
 def main():
-    src = sys.argv[1] if len(sys.argv) > 1 else "/root/child-health/who"
+    if len(sys.argv) < 2:
+        sys.exit("usage: gen_growthdata.py <dir-with-who-xlsx-workbooks>")
+    src = sys.argv[1]
     tables = []
     hashes = []
     for indicator, _sexfile, sex, axis, fname in FILES:
@@ -91,8 +93,8 @@ def main():
     print("// Licence: WHO publications are CC BY-NC-SA 3.0 IGO per WHO's copyright")
     print("// policy. This is an adaptation for personal, non-commercial use with")
     print("// attribution; the WHO logo is not used and WHO is not responsible for")
-    print("// the adaptation. See /root/child-health/research/who-growth-and-feeding.md")
-    print("// for the licence ambiguity recorded on the 2006/2007 reports.")
+    print("// the adaptation. See research/who-growth-and-feeding.md for the")
+    print("// licence ambiguity recorded on the 2006/2007 reports.")
     print("//")
     print("// sha256 of the source workbooks:")
     for fname, sha, n in hashes:

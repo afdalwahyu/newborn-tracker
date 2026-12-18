@@ -1,16 +1,14 @@
 # Phase 3 implementation note — milestones, checkups, guidance
 
-Branch `child-health-phase-3`, schema 9, version 1.4.3, 16 MCP tools (11 existing
-unchanged + 5 new). Migration `0007_milestones_checkups.sql` is generated from the
-verified files in `/root/child-health/data/`; the post-0007 wording corrections in
-`0008` and `0009` are mirrored back into those files.
-`0007` is already applied on the live database and stays immutable; migration
+Schema 9, version 1.4.3, 16 MCP tools (11 existing unchanged + 5 new). Migration
+`0007_milestones_checkups.sql` is generated from the verified transcription of
+the seed data (sources in `research/`); applied migrations stay immutable, so the
+post-0007 wording corrections live in `0008` and `0009`. Migration
 `0008_phase3_data_fixes.sql` carries the post-0007 corrections: Indonesian
 language review wording fixes, `bf_3_5d` hours 72/120, and `ref_guidance.conflict_note_id`
 (introducing the column with Indonesian translations of the four conflict notes).
 Migration `0009_phase3_conflict_note_text.sql` rewrites the Indonesian conflict
-notes on cards 9–12 in parent-facing wording, with no research-report phrasing
-or internal paths.
+notes on cards 9–12 in parent-facing wording, with no research-report phrasing.
 
 ## Seed and row counts
 
@@ -27,13 +25,13 @@ The existing `ref_source` ids `S1`, `S2`, `S5`, `S6`, `S7`, `S16`, `S17` are
 untouched; the new ids use the `S_…` prefix so there is no collision. Total
 `ref_source` rows = 16.
 
-### Choices made where the plan left a detail open
+### Design choices
 
 - **`ref_source_id` FK added** to `ref_milestone`, `ref_checkup` and
   `ref_guidance` (`TEXT NOT NULL REFERENCES ref_source(id)`), in addition to the
   self-contained `source_ref` text. This lets `get_guidance` / status output
   join the source title and URL without parsing prose.
-- **Guidance sources are separate `ref_source` rows.** The plan's four primary
+- **Guidance sources are separate `ref_source` rows.** The four primary
   documents do not back the guidance topics (WHO feeding, AAP sleep/oral/
   breastfeeding, IDAI vitamin D); mapping those cards to CDC/KPSP/BF/KIA would
   misattribute them, so five extra source rows carry the URLs cited in the
@@ -46,7 +44,7 @@ untouched; the new ids use the `S_…` prefix so there is no collision. Total
   `S_KPSP` (Permenkes 66/2014, the document that sets the screening ages), while
   their `source_ref` also cites Buku KIA 2024.
 - **KPSP is 138 rows, not 140.** The verified transcription records 9 items on
-  the 42- and 48-month forms; plan §7's "140" was stale.
+  the 42- and 48-month forms; the earlier "140" count was stale.
 
 ## Logic packages (pure Go, no DB/clock)
 
@@ -56,7 +54,7 @@ untouched; the new ids use the `S_…` prefix so there is no collision. Total
   within the 30-day window (configurable; `include_upcoming=false` omits it).
   Corrected age reuses `growth.CorrectedAgeDays` (GA < 37w0d, chronological age
   < 730.5 days) and is exposed as a labelled secondary field; the status bands
-  themselves use chronological age, as the plan states. Status keys and labels
+  themselves use chronological age, by design. Status keys and labels
   are descriptive, and explanatory notes quote the non-diagnostic guidance
   ("bukan diagnosis", "tidak ada skor yang dihitung"); official source terms
   such as KPSP `Penyimpangan` and the Permenkes title are kept verbatim.
@@ -169,15 +167,12 @@ isolation, bilingual milestone/checkup status and notes labels (same length, no
 Indonesian label leaked into the English notes), and MCP contract (16 tools, schemas, e2e milestone/checkup/guidance
 flow, argument validation and nested milestone/checkup corrections).
 
-## Release check (mandatory before deploy)
+## Release check
 
-The unit migration test uses a small populated-v6 fixture. Before deploying,
-run migrations 0007, 0008 and 0009 against a **full copy** of the live database (never the live
-volume) and verify the migrated copy preserves the row counts of the pre-migration
-copy, with `pragma foreign_key_check` clean and the seed counts 159/138/96/12
-intact. Checked 2026-12-19 on full copies of the live DB: schema 7 → 8 (407
-events / 260 feeding / 145 diaper / 0 measurement / 2 immunization / 433 audit
-rows preserved, FK check clean), and `0009` on a full schema-8 copy (the same
-counts, ref 297/96/12/16 intact, FK check clean, cards 9–12 carry the
-parent-facing Indonesian conflict note). This full-copy migration check is a
-required release step owned by the parent.
+The unit migration test uses a small populated-v6 fixture. Before releasing a
+migration, run it against a **full copy** of a populated database (never the
+live volume) and verify the migrated copy preserves the row counts of the
+pre-migration copy, with `pragma foreign_key_check` clean and the seed counts
+159/138/96/12 intact. Migrations 0007–0009 were verified this way on 2026-12-19:
+row counts preserved across schema 7 → 8 → 9, FK check clean, cards 9–12 carry
+the parent-facing Indonesian conflict note.

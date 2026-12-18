@@ -22,6 +22,17 @@ Who it is for: a developer who wants a shared baby log on a small server and is
 happy to wire an MCP client to it. Who it is not for: anyone looking for a hosted
 app, a baby-tracker UI, or medical guidance.
 
+## Reference data
+
+The checkup, milestone and guidance layers are seeded from a dated snapshot
+(researched 2026-12-18): Indonesian guidance — Kemenkes KMK 1098/2024 as
+amended, Buku KIA 2024, Permenkes 66/2014 (KPSP), IDAI — with CDC 2022
+milestones and AAP Bright Futures 2025 as comparison. WHO Child Growth Standards
+tables are bundled for z-scores. The reports behind the seeds are in `research/`,
+and [docs/REFERENCES.md](docs/REFERENCES.md) lists sources, dates and reuse terms.
+Not clinical advice: verify current schedules with the official source or a
+clinician.
+
 ---
 
 ## Quick start
@@ -37,7 +48,7 @@ Pick an auth mode first:
   `docs/INTEGRATIONS.md` and the example adapters in `integrations/`.
 
 ```bash
-git clone <this repo> newborn-tracker && cd newborn-tracker/deploy
+git clone https://github.com/afdalwahyu/newborn-tracker.git newborn-tracker && cd newborn-tracker/deploy
 cp .env.example .env
 chmod 600 .env
 
@@ -307,8 +318,9 @@ internal/httpapi/           loopback health endpoints (no data)
 internal/config/            env parsing with defaults
 deploy/                     Dockerfile, docker-compose.yml, .env.example
 integrations/               example host configs and adapters (generic, Claude, ChatGPT/Codex, Hermes)
-docs/                       INTEGRATIONS.md, BACKUP.md, EXAMPLES.md
-scripts/                    backup.sh, restore.sh
+docs/                       INTEGRATIONS.md, BACKUP.md, EXAMPLES.md, REFERENCES.md
+research/                   source provenance reports behind the seeded reference data
+scripts/                    backup.sh, restore.sh, gen_growthdata.py, smoke.py
 ```
 
 ## Deliberate non-goals
@@ -319,4 +331,5 @@ The tracker records; the family and their paediatric team decide.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT for the code — see [LICENSE](LICENSE). Reference content keeps its
+publishers' terms; see [docs/REFERENCES.md](docs/REFERENCES.md).
