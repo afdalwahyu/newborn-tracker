@@ -18,6 +18,8 @@ func TestSchemasAreValidJSON(t *testing.T) {
 		"query_events":       queryEventsSchema,
 		"correct_event":      correctEventSchema,
 		"get_baby_profile":   getBabyProfileSchema,
+		"assess_growth":      assessGrowthSchema,
+		"get_growth_chart":   getGrowthChartSchema,
 	}
 	for name, raw := range schemas {
 		var v any
@@ -50,6 +52,8 @@ func TestEverySchemaDeclaresIdentity(t *testing.T) {
 		"query_events":       queryEventsSchema,
 		"correct_event":      correctEventSchema,
 		"get_baby_profile":   getBabyProfileSchema,
+		"assess_growth":      assessGrowthSchema,
+		"get_growth_chart":   getGrowthChartSchema,
 	}
 	for name, raw := range schemas {
 		var v struct {

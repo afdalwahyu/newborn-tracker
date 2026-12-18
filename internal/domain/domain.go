@@ -147,6 +147,25 @@ func (d DeliveryMode) Valid() bool {
 	return false
 }
 
+// Sex is the child's sex as used by the WHO growth standards. "unknown" is an
+// explicit recorded answer; NULL means not recorded at all. Growth z-scores
+// cannot be computed without male or female.
+type Sex string
+
+const (
+	SexMale    Sex = "male"
+	SexFemale  Sex = "female"
+	SexUnknown Sex = "unknown"
+)
+
+func (s Sex) Valid() bool {
+	switch s {
+	case SexMale, SexFemale, SexUnknown:
+		return true
+	}
+	return false
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -377,10 +396,36 @@ type BabyInput struct {
 	GestationalAgeDays  *int
 	DeliveryMode        *DeliveryMode
 	DeliveryNotes       *string
+	Sex                 *Sex
+	BloodType           *string
+	BirthPlace          *string
+	BirthHistory        *string
+	MedicalHistory      *string
+	FamilyHistory       *string
+	Notes               *string
 }
 
 // ValidateBaby checks the fields that are present.
 func ValidateBaby(in BabyInput) error {
+	if in.Sex != nil && !in.Sex.Valid() {
+		return verr("sex", "invalid_value", "sex must be male, female or unknown")
+	}
+	for _, txt := range []struct {
+		field string
+		val   *string
+	}{
+		{"delivery_notes", in.DeliveryNotes},
+		{"blood_type", in.BloodType},
+		{"birth_place", in.BirthPlace},
+		{"birth_history", in.BirthHistory},
+		{"medical_history", in.MedicalHistory},
+		{"family_history", in.FamilyHistory},
+		{"notes", in.Notes},
+	} {
+		if txt.val != nil && len([]rune(strings.TrimSpace(*txt.val))) > 2000 {
+			return verr(txt.field, "out_of_range", "%s must be at most 2000 characters", txt.field)
+		}
+	}
 	if in.Name != nil {
 		name := strings.TrimSpace(*in.Name)
 		if name == "" || len(name) > 80 {

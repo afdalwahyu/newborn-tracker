@@ -112,7 +112,8 @@ func seedProfileWithEnv(t *testing.T, env []string) {
 		"--birth-length-mm", "490",
 		"--head-circumference-mm", "340",
 		"--gestational-age", "38w3d",
-		"--delivery-mode", "vaginal")
+		"--delivery-mode", "vaginal",
+		"--sex", "male")
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("profile init: %v\n%s", err, out)
@@ -196,7 +197,7 @@ func TestToolsAreListedWithDescriptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	want := []string{"record_feeding", "record_diaper", "record_measurement", "get_daily_summary", "query_events", "correct_event", "get_baby_profile"}
+	want := []string{"record_feeding", "record_diaper", "record_measurement", "get_daily_summary", "query_events", "correct_event", "get_baby_profile", "assess_growth", "get_growth_chart"}
 	got := map[string]bool{}
 	for _, tool := range list.Tools {
 		got[tool.Name] = true
@@ -563,4 +564,82 @@ func mustJakarta(t *testing.T) *time.Location {
 		t.Fatalf("load tz: %v", err)
 	}
 	return loc
+}
+
+// Growth assessment and chart data must work end to end for a profile with a
+// recorded sex, and must refuse to guess when sex is missing.
+func TestAssessGrowthAndChart(t *testing.T) {
+	env := serverEnv(t)
+	seedProfileWithEnv(t, env)
+	c := newClientWithEnv(t, env)
+
+	res := call(t, c, "record_measurement", map[string]any{
+		"weight_g": 4500, "length_mm": 550, "head_circumference_mm": 380,
+		"occurred_at": "2026-12-10 09:00",
+		"_identity":   envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-GROW1"),
+	})
+	dataOf(t, res)
+
+	data := dataOf(t, call(t, c, "assess_growth", map[string]any{
+		"_identity": envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-GROW2"),
+	}))
+	as, ok := data["assessment"].(map[string]any)
+	if !ok {
+		t.Fatalf("no assessment in %#v", data)
+	}
+	if as["sex"] != "male" {
+		t.Errorf("assessment sex = %v, want male", as["sex"])
+	}
+	inds, _ := as["indicators"].([]any)
+	if len(inds) != 5 {
+		t.Fatalf("expected 5 indicators, got %d", len(inds))
+	}
+	foundWAZ := false
+	for _, raw := range inds {
+		ind := raw.(map[string]any)
+		if ind["indicator"] == "weight_for_age" {
+			foundWAZ = true
+			if ind["z"] == nil {
+				t.Errorf("weight_for_age has no z: %#v", ind)
+			}
+		}
+	}
+	if !foundWAZ {
+		t.Fatal("weight_for_age missing")
+	}
+
+	chart := dataOf(t, call(t, c, "get_growth_chart", map[string]any{
+		"indicator": "weight",
+		"_identity": envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-GROW3"),
+	}))
+	if chart["available"] != true {
+		t.Fatalf("chart unavailable: %#v", chart)
+	}
+	if curves, _ := chart["curves"].([]any); len(curves) != 5 {
+		t.Errorf("expected 5 percentile curves, got %d", len(curves))
+	}
+	if points, _ := chart["points"].([]any); len(points) != 1 {
+		t.Errorf("expected 1 measured point, got %d", len(points))
+	}
+}
+
+// Without a recorded sex the chart says it is unavailable instead of picking one.
+func TestGrowthChartRefusesWithoutSex(t *testing.T) {
+	env := serverEnv(t)
+	cmd := exec.Command(binaryPath, "profile", "init",
+		"--name", "Alta", "--birth-at", "2026-11-18T21:40:00+07:00")
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("profile init: %v\n%s", err, out)
+	}
+	c := newClientWithEnv(t, env)
+	chart := dataOf(t, call(t, c, "get_growth_chart", map[string]any{
+		"_identity": envelope("628111@s.whatsapp.net", "Afdal", "dm-1", "dm", "MSG-GROW4"),
+	}))
+	if chart["available"] != false {
+		t.Fatalf("chart should be unavailable without sex: %#v", chart)
+	}
+	if reason, _ := chart["reason"].(string); reason == "" {
+		t.Error("no reason given for unavailable chart")
+	}
 }

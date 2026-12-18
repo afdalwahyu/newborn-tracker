@@ -74,6 +74,8 @@ func New(opt Options) *Server {
 	s.mcp.AddTool(s.tool("query_events", descQueryEvents, queryEventsSchema), s.handler("query_events", s.handleQueryEvents))
 	s.mcp.AddTool(s.tool("correct_event", descCorrectEvent, correctEventSchema), s.handler("correct_event", s.handleCorrectEvent))
 	s.mcp.AddTool(s.tool("get_baby_profile", descBabyProfile, getBabyProfileSchema), s.handler("get_baby_profile", s.handleBabyProfile))
+	s.mcp.AddTool(s.tool("assess_growth", descAssessGrowth, assessGrowthSchema), s.handler("assess_growth", s.handleAssessGrowth))
+	s.mcp.AddTool(s.tool("get_growth_chart", descGrowthChart, getGrowthChartSchema), s.handler("get_growth_chart", s.handleGrowthChart))
 
 	return s
 }
@@ -93,7 +95,7 @@ func (s *Server) tool(name, description, schema string) mcp.Tool {
 		Description:    description,
 		RawInputSchema: json.RawMessage(schema),
 		Annotations: mcp.ToolAnnotation{
-			ReadOnlyHint: mcp.ToBoolPtr(strings.HasPrefix(name, "get_") || name == "query_events"),
+			ReadOnlyHint: mcp.ToBoolPtr(strings.HasPrefix(name, "get_") || name == "query_events" || name == "assess_growth"),
 		},
 	}
 }

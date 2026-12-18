@@ -11,6 +11,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/afdalwahyu/baby-tracker/internal/domain"
+	"github.com/afdalwahyu/baby-tracker/internal/growth"
 	"github.com/afdalwahyu/baby-tracker/internal/store"
 )
 
@@ -442,4 +443,122 @@ func derefString(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+// ---------------------------------------------------------------------------
+// assess_growth
+// ---------------------------------------------------------------------------
+
+func growthInput(baby store.Baby, at time.Time, m store.Measurement, loc *time.Location) growth.Input {
+	in := growth.Input{
+		BirthAt:             baby.BirthAt,
+		GestationalAgeDays:  baby.GestationalAgeDays,
+		OccurredAt:          at,
+		WeightG:             m.WeightG,
+		LengthMM:            m.LengthMM,
+		HeadCircumferenceMM: m.HeadCircumferenceMM,
+		Location:            loc,
+	}
+	if baby.Sex != nil {
+		in.Sex = *baby.Sex
+	}
+	return in
+}
+
+func (s *Server) handleAssessGrowth(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args struct {
+		EventID string `json:"event_id"`
+	}
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	baby, err := s.store.GetBaby(ctx)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	recs, err := s.store.ListMeasurements(ctx)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	var rec *store.MeasurementRecord
+	if args.EventID != "" {
+		for i := range recs {
+			if recs[i].EventID == args.EventID {
+				rec = &recs[i]
+				break
+			}
+		}
+		if rec == nil {
+			return nil, &toolError{Code: "not_found", Message: "no measurement event has that event_id."}
+		}
+	} else if len(recs) > 0 {
+		rec = &recs[len(recs)-1]
+	}
+	if rec == nil {
+		return map[string]any{
+			"assessment": nil,
+			"message":    "No measurement events recorded yet. Record one with record_measurement first.",
+		}, nil
+	}
+	in := growthInput(baby, rec.OccurredAt, rec.Measurement, s.store.Location())
+	return map[string]any{
+		"assessment":        growth.Assess(in),
+		"event_id":          rec.EventID,
+		"occurred_at":       rec.OccurredAt,
+		"measurement":       rec.Measurement,
+		"measurement_count": len(recs),
+		"note": "Z-scores and cut-offs are descriptive positions against the WHO reference, not a diagnosis. " +
+			"Percentiles are derived from z.",
+	}, nil
+}
+
+// ---------------------------------------------------------------------------
+// get_growth_chart
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleGrowthChart(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args struct {
+		Indicator string `json:"indicator"`
+		FromDay   *int   `json:"from_day"`
+		ToDay     *int   `json:"to_day"`
+	}
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	name := strings.ToLower(strings.TrimSpace(args.Indicator))
+	if name == "" {
+		name = "weight"
+	}
+	if _, _, _, ok := growth.ChartIndicator(name); !ok {
+		return nil, &toolError{Code: "invalid_argument", Field: "indicator",
+			Message: "indicator must be one of weight, length, head, bmi"}
+	}
+	baby, err := s.store.GetBaby(ctx)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	recs, err := s.store.ListMeasurements(ctx)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	ms := make([]growth.MeasurementPoint, 0, len(recs))
+	for _, r := range recs {
+		ms = append(ms, growth.MeasurementPoint{
+			EventID: r.EventID, OccurredAt: r.OccurredAt,
+			WeightG: r.Measurement.WeightG, LengthMM: r.Measurement.LengthMM,
+			HeadCircumferenceMM: r.Measurement.HeadCircumferenceMM,
+		})
+	}
+	fromDay, toDay := 0, 1856
+	if args.FromDay != nil {
+		fromDay = *args.FromDay
+	}
+	if args.ToDay != nil {
+		toDay = *args.ToDay
+	}
+	sex := ""
+	if baby.Sex != nil {
+		sex = *baby.Sex
+	}
+	return growth.BuildChart(name, sex, baby.BirthAt, baby.GestationalAgeDays, s.store.Location(), ms, fromDay, toDay), nil
 }

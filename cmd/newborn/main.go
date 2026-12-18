@@ -27,6 +27,7 @@ import (
 	"github.com/afdalwahyu/baby-tracker/internal/backup"
 	"github.com/afdalwahyu/baby-tracker/internal/config"
 	"github.com/afdalwahyu/baby-tracker/internal/domain"
+	"github.com/afdalwahyu/baby-tracker/internal/growth"
 	"github.com/afdalwahyu/baby-tracker/internal/httpapi"
 	"github.com/afdalwahyu/baby-tracker/internal/logging"
 	"github.com/afdalwahyu/baby-tracker/internal/mcpserver"
@@ -34,7 +35,7 @@ import (
 )
 
 // Version is the service version, overridden at build time with -X.
-var Version = "1.1.0"
+var Version = "1.2.0"
 
 func main() {
 	cmd := "serve"
@@ -61,6 +62,8 @@ func main() {
 		err = runParents(os.Args[2:])
 	case "profile":
 		err = runProfile(os.Args[2:])
+	case "growth":
+		err = runGrowth(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println(Version)
 		return
@@ -92,6 +95,7 @@ commands:
   verify --path <file>      integrity-check a snapshot before restoring it
   parents list|add|deactivate   manage authorized parents
   profile show|init|update  manage the baby profile
+  growth [--indicator weight|length|head|bmi]  WHO growth chart JSON for the dashboard
   version                   print version
 `)
 }
@@ -652,9 +656,18 @@ func runProfile(args []string) error {
 		ga := fs.String("gestational-age", "", "gestational age, e.g. 38w3d")
 		delivery := fs.String("delivery-mode", "", "vaginal|cesarean|assisted|unknown")
 		notes := fs.String("delivery-notes", "", "delivery notes")
+		sex := fs.String("sex", "", "male|female|unknown (required for WHO growth z-scores)")
+		bloodType := fs.String("blood-type", "", "blood type, free text")
+		birthPlace := fs.String("birth-place", "", "where the child was born")
+		birthHistory := fs.String("birth-history", "", "labour/complications/resuscitation notes")
+		medicalHistory := fs.String("medical-history", "", "medical history notes")
+		familyHistory := fs.String("family-history", "", "family history notes")
+		extraNotes := fs.String("notes", "", "free notes")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
+		set := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
 		in := domain.BabyInput{}
 		if *name != "" {
@@ -690,6 +703,27 @@ func runProfile(args []string) error {
 		if *notes != "" {
 			in.DeliveryNotes = notes
 		}
+		if set["sex"] {
+			s := domain.Sex(strings.ToLower(strings.TrimSpace(*sex)))
+			in.Sex = &s
+		}
+		for _, f := range []struct {
+			name string
+			val  string
+			dst  **string
+		}{
+			{"blood-type", *bloodType, &in.BloodType},
+			{"birth-place", *birthPlace, &in.BirthPlace},
+			{"birth-history", *birthHistory, &in.BirthHistory},
+			{"medical-history", *medicalHistory, &in.MedicalHistory},
+			{"family-history", *familyHistory, &in.FamilyHistory},
+			{"notes", *extraNotes, &in.Notes},
+		} {
+			if set[f.name] {
+				v := f.val
+				*f.dst = &v
+			}
+		}
 
 		var baby store.Baby
 		if args[0] == "init" {
@@ -706,4 +740,52 @@ func runProfile(args []string) error {
 	default:
 		return fmt.Errorf("unknown profile subcommand %q", args[0])
 	}
+}
+
+// ---------------------------------------------------------------------------
+// growth
+// ---------------------------------------------------------------------------
+
+func runGrowth(args []string) error {
+	fs := flag.NewFlagSet("growth", flag.ContinueOnError)
+	indicator := fs.String("indicator", "weight", "weight|length|head|bmi")
+	fromDay := fs.Int("from-day", 0, "first age in days for the reference curves")
+	toDay := fs.Int("to-day", 1856, "last age in days for the reference curves")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := mustConfig()
+	if err != nil {
+		return err
+	}
+	st, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	baby, err := st.GetBaby(ctx)
+	if err != nil {
+		return err
+	}
+	recs, err := st.ListMeasurements(ctx)
+	if err != nil {
+		return err
+	}
+	ms := make([]growth.MeasurementPoint, 0, len(recs))
+	for _, r := range recs {
+		ms = append(ms, growth.MeasurementPoint{
+			EventID: r.EventID, OccurredAt: r.OccurredAt,
+			WeightG: r.Measurement.WeightG, LengthMM: r.Measurement.LengthMM,
+			HeadCircumferenceMM: r.Measurement.HeadCircumferenceMM,
+		})
+	}
+	sex := ""
+	if baby.Sex != nil {
+		sex = *baby.Sex
+	}
+	res := growth.BuildChart(*indicator, sex, baby.BirthAt, baby.GestationalAgeDays, cfg.Location, ms, *fromDay, *toDay)
+	out, _ := json.Marshal(res)
+	fmt.Println(string(out))
+	return nil
 }
