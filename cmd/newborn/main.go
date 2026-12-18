@@ -35,7 +35,7 @@ import (
 )
 
 // Version is the service version, overridden at build time with -X.
-var Version = "1.4.1"
+var Version = "1.4.2"
 
 func main() {
 	cmd := "serve"

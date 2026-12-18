@@ -259,6 +259,40 @@ func TestGuidanceLoaderConflictNoteIDForCards9To12(t *testing.T) {
 	}
 }
 
+// TestMigration0009RewritesConflictNoteText checks that after a fresh full
+// migration the Indonesian conflict notes on cards 9-12 use parent-facing
+// wording with no research-report phrasing or internal paths.
+func TestMigration0009RewritesConflictNoteText(t *testing.T) {
+	st := newStore(t)
+	db := st.DB()
+
+	const (
+		ironNote = `IDAI (2011) menganjurkan suplementasi besi rutin untuk bayi: 2 mg/kg/hari untuk bayi cukup bulan sejak usia 4 bulan sampai 2 tahun, atau 3 mg/kg/hari untuk bayi berat lahir rendah/prematur sejak usia 1 bulan sampai 2 tahun. Kemenkes belum menjalankan program suplementasi besi rutin untuk semua bayi; tablet tambah darah (TTD) di Buku KIA ditujukan untuk ibu dan remaja putri. IDAI (2017) menilai efektivitasnya masih perlu diteliti. Pemberian suplemen mengikuti anjuran tenaga kesehatan; program nasional tetap menjadi acuan utama.`
+		vitDNote = `Panduan IDAI sendiri saling bertentangan: artikel IDAI 2016 menganjurkan vitamin D 400 IU/hari untuk usia 0–12 bulan dan 600 IU/hari di atas 12 bulan, sedangkan artikel IDAI 2017 menyatakan bukti belum cukup untuk menganjurkan suplementasi vitamin D rutin pada anak Indonesia. Keduanya bukan program Kemenkes, dan Buku KIA 2024 tidak mencantumkan vitamin D rutin. Pemberian suplemen mengikuti anjuran tenaga kesehatan.`
+	)
+
+	for _, tc := range []struct {
+		ids  []int
+		want string
+	}{
+		{ids: []int{9, 10}, want: ironNote},
+		{ids: []int{11, 12}, want: vitDNote},
+	} {
+		for _, id := range tc.ids {
+			var got string
+			if err := db.QueryRow(`SELECT COALESCE(conflict_note_id, '') FROM ref_guidance WHERE id = ?`, id).Scan(&got); err != nil {
+				t.Fatalf("read conflict_note_id for card %d: %v", id, err)
+			}
+			if got != tc.want {
+				t.Errorf("card %d conflict_note_id = %q, want %q", id, got, tc.want)
+			}
+			if strings.Contains(got, "research/") || strings.Contains(got, "Laporkan") {
+				t.Errorf("card %d conflict_note_id leaks internal phrasing: %q", id, got)
+			}
+		}
+	}
+}
+
 // TestMigration0008AppliesPostPhase3DataCorrections checks that a fresh full
 // migration carries the 0008 wording, window and conflict-note corrections.
 func TestMigration0008AppliesPostPhase3DataCorrections(t *testing.T) {

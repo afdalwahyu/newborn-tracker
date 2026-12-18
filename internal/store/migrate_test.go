@@ -232,8 +232,8 @@ func TestMigratePopulatedV5AddsImmunization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 8 {
-		t.Fatalf("schema version = %d, want 8", ver)
+	if ver != 9 {
+		t.Fatalf("schema version = %d, want 9", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -332,8 +332,8 @@ func TestMigratePopulatedV6AddsPhase3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 8 {
-		t.Fatalf("schema version = %d, want 8", ver)
+	if ver != 9 {
+		t.Fatalf("schema version = %d, want 9", ver)
 	}
 	for _, tc := range []struct {
 		query string
