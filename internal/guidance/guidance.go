@@ -13,6 +13,8 @@ package guidance
 import (
 	"sort"
 	"time"
+
+	"github.com/afdalwahyu/newborn-tracker/internal/age"
 )
 
 // SourceInfo names the reference document behind a card.
@@ -24,15 +26,16 @@ type SourceInfo struct {
 
 // Card is one reference guidance row (ref_guidance).
 type Card struct {
-	ID           int        `json:"id"`
-	Topic        string     `json:"topic"`
-	AgeMinMonths int        `json:"age_min_months"`
-	AgeMaxMonths *int       `json:"age_max_months"`
-	TextID       string     `json:"text_id"`
-	TextEn       *string    `json:"text_en,omitempty"`
-	SourceRef    string     `json:"source_ref"`
-	ConflictNote *string    `json:"conflict_note,omitempty"`
-	Source       SourceInfo `json:"source"`
+	ID             int        `json:"id"`
+	Topic          string     `json:"topic"`
+	AgeMinMonths   int        `json:"age_min_months"`
+	AgeMaxMonths   *int       `json:"age_max_months"`
+	TextID         string     `json:"text_id"`
+	TextEn         *string    `json:"text_en,omitempty"`
+	SourceRef      string     `json:"source_ref"`
+	ConflictNote   *string    `json:"conflict_note,omitempty"`
+	ConflictNoteID *string    `json:"conflict_note_id,omitempty"`
+	Source         SourceInfo `json:"source"`
 }
 
 // TopicGroup collects the matching cards for one topic.
@@ -59,33 +62,6 @@ type Input struct {
 	Cards    []Card
 }
 
-// AddMonths adds calendar months using Go's AddDate rule (the documented
-// tracker convention; see internal/immunization).
-func AddMonths(date time.Time, months int) time.Time {
-	return date.AddDate(0, months, 0)
-}
-
-func localDate(t time.Time, loc *time.Location) time.Time {
-	y, m, d := t.In(loc).Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, loc)
-}
-
-// CompletedMonths is the number of whole calendar months between two local
-// dates, using the AddMonths boundary rule.
-func CompletedMonths(birthDate, asOfDate time.Time) int {
-	if asOfDate.Before(birthDate) {
-		return -1
-	}
-	n := 0
-	for !AddMonths(birthDate, n+1).After(asOfDate) {
-		n++
-		if n > 300 {
-			break
-		}
-	}
-	return n
-}
-
 // Matches reports whether a card applies at the given age in completed months.
 func Matches(c Card, ageMonths int) bool {
 	if ageMonths < c.AgeMinMonths {
@@ -108,9 +84,9 @@ func Compute(in Input) Result {
 	if now.IsZero() {
 		return Result{}
 	}
-	birthDate := localDate(in.BirthAt, loc)
-	asOfDate := localDate(now, loc)
-	ageMonths := CompletedMonths(birthDate, asOfDate)
+	birthDate := age.LocalDate(in.BirthAt, loc)
+	asOfDate := age.LocalDate(now, loc)
+	ageMonths := age.CompletedMonths(birthDate, asOfDate)
 	if ageMonths < 0 {
 		ageMonths = 0
 	}

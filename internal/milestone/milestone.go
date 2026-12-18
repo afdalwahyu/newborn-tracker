@@ -21,6 +21,7 @@ import (
 	"sort"
 	"time"
 
+	agepkg "github.com/afdalwahyu/newborn-tracker/internal/age"
 	"github.com/afdalwahyu/newborn-tracker/internal/growth"
 )
 
@@ -120,7 +121,7 @@ type Result struct {
 	Age                Age            `json:"age"`
 	UpcomingWindowDays int            `json:"upcoming_window_days"`
 	StatusKey          string         `json:"status_key"`
-	StatusTextId       string         `json:"status_text_id"`
+	StatusTextID       string         `json:"status_text_id"`
 	Counts             map[string]int `json:"counts"`
 	Sources            []SourceInfo   `json:"sources"`
 	Items              []ItemStatus   `json:"items"`
@@ -140,33 +141,15 @@ type Input struct {
 	Sources            []SourceInfo
 }
 
-// AddMonths adds calendar months using Go's AddDate rule (the same rule as
-// internal/immunization and internal/checkup). Month overflow is normalised by
-// Go, so 2028-02-29 + 12 months is 2029-03-01.
+// AddMonths adds calendar months using the shared internal/age rule.
 func AddMonths(date time.Time, months int) time.Time {
-	return date.AddDate(0, months, 0)
-}
-
-func localDate(t time.Time, loc *time.Location) time.Time {
-	y, m, d := t.In(loc).Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, loc)
+	return agepkg.AddMonths(date, months)
 }
 
 // CompletedMonths is the number of whole calendar months between two local
-// dates, using the AddMonths boundary rule (as of the anniversary date the new
-// month is complete; the day before it is still the previous month).
+// dates, using the shared internal/age boundary rule.
 func CompletedMonths(birthDate, asOfDate time.Time) int {
-	if asOfDate.Before(birthDate) {
-		return -1
-	}
-	n := 0
-	for !AddMonths(birthDate, n+1).After(asOfDate) {
-		n++
-		if n > 300 {
-			break
-		}
-	}
-	return n
+	return agepkg.CompletedMonths(birthDate, asOfDate)
 }
 
 // Compute derives the checklist status for every supplied item. Recorded items
@@ -184,15 +167,15 @@ func Compute(in Input) Result {
 		return Result{}
 	}
 	birth := in.BirthAt.In(loc)
-	birthDate := localDate(birth, loc)
-	asOfDate := localDate(now, loc)
+	birthDate := agepkg.LocalDate(birth, loc)
+	asOfDate := agepkg.LocalDate(now, loc)
 	window := in.UpcomingWindowDays
 	if window == 0 {
 		window = DefaultUpcomingWindowDays
 	}
 
 	ageDays := growth.AgeDays(birth, now, loc)
-	months := CompletedMonths(birthDate, asOfDate)
+	months := agepkg.CompletedMonths(birthDate, asOfDate)
 	used, corrected, correctionDays := growth.CorrectedAgeDays(ageDays, in.GestationalAgeDays)
 	age := Age{
 		Days:         ageDays,
@@ -205,7 +188,7 @@ func Compute(in Input) Result {
 		cm := 0
 		if correctionDays > 0 {
 			shiftedBirth := birthDate.AddDate(0, 0, correctionDays)
-			cm = CompletedMonths(shiftedBirth, asOfDate)
+			cm = agepkg.CompletedMonths(shiftedBirth, asOfDate)
 			if cm < 0 {
 				cm = 0
 			}
@@ -234,7 +217,7 @@ func Compute(in Input) Result {
 	bands := map[int]time.Time{}
 	for _, it := range in.Items {
 		if _, ok := bands[it.AgeMonths]; !ok {
-			bands[it.AgeMonths] = AddMonths(birthDate, it.AgeMonths)
+			bands[it.AgeMonths] = agepkg.AddMonths(birthDate, it.AgeMonths)
 		}
 	}
 	nextBand := -1
@@ -256,7 +239,7 @@ func Compute(in Input) Result {
 		Age:                age,
 		UpcomingWindowDays: window,
 		StatusKey:          "not_observed",
-		StatusTextId:       "belum terlihat — sampaikan saat kontrol berikutnya",
+		StatusTextID:       "belum terlihat — sampaikan saat kontrol berikutnya",
 		Counts: map[string]int{
 			StatusObserved: 0, StatusNotObserved: 0, StatusUpcoming: 0,
 		},

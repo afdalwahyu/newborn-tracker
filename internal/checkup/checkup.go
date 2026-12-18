@@ -12,15 +12,17 @@
 // ("tidak ada catatan; bila sudah dilakukan, catat"), never done and never
 // silently overdue.
 //
-// Windows: hour-based source windows are measured from the birth instant (KN1
-// 6-48 h, KN2 72-168 h, KN3 192-672 h, SHK 48-72 h; inclusive endpoints).
-// Month windows are half-open [age_min_months, age_max_months). Bright Futures
-// visits and derived screening rows carry no source window: the tracker
-// convention is due at the nominal age and open until the next scheduled item
-// of the same source set and kind, labelled window_source "tracker_convention".
-// The last in-scope KPSP band (kemenkes_kpsp_60m) closes at 66 months, the next
-// Permenkes screening age; bf_5y closes at the 6-year visit (72 months), the
-// next AAP visit. Hour-based source windows apply only to buku_kia_2024 rows.
+// Windows: hour-based source windows apply ONLY to buku_kia_2024 rows (KN1
+// 6-48 h, KN2 72-168 h, KN3 192-672 h, SHK 48-72 h), measured from the birth
+// instant with inclusive endpoints. Month windows are half-open
+// [age_min_months, age_max_months). Bright Futures visits, including bf_3_5d
+// (age 0 months, due 72 h after birth via age_min_hours), and derived
+// screening rows carry no source window: the tracker convention is due at the
+// nominal age and open until the next scheduled item of the same source set
+// and kind, labelled window_source "tracker_convention". The last in-scope
+// KPSP band (kemenkes_kpsp_60m) closes at 66 months, the next Permenkes
+// screening age; bf_5y closes at the 6-year visit (72 months), the next AAP
+// visit.
 //
 // Compute requires AsOf; a zero AsOf returns a zero Result (no wall-clock
 // fallback — callers supply the evaluation instant).
@@ -29,6 +31,8 @@ package checkup
 import (
 	"sort"
 	"time"
+
+	"github.com/afdalwahyu/newborn-tracker/internal/age"
 )
 
 // Status values are the stable JSON enum.
@@ -113,30 +117,32 @@ type RecordedInfo struct {
 
 // Status is one computed checkup row.
 type Status struct {
-	Code         string        `json:"code"`
-	SourceSet    string        `json:"source_set"`
-	Kind         string        `json:"kind"`
-	Title        string        `json:"title"`
-	TitleEn      *string       `json:"title_en,omitempty"`
-	AgeMonths    *int          `json:"age_months,omitempty"`
-	DueDate      string        `json:"due_date"`
-	WindowStart  string        `json:"window_start"`
-	WindowEnd    string        `json:"window_end,omitempty"`
-	WindowSource string        `json:"window_source"`
-	Status       string        `json:"status"`
-	UpcomingSoon bool          `json:"upcoming_soon,omitempty"`
-	Optional     bool          `json:"optional"`
-	SexScope     *string       `json:"sex_scope,omitempty"`
-	SeasonMonths *string       `json:"season_months,omitempty"`
-	WhatEn       *string       `json:"what_en,omitempty"`
-	WhatID       *string       `json:"what_id,omitempty"`
-	WhyEn        *string       `json:"why_en,omitempty"`
-	WhyID        *string       `json:"why_id,omitempty"`
-	SourceRef    string        `json:"source_ref"`
-	Source       SourceInfo    `json:"source"`
-	Recorded     *RecordedInfo `json:"recorded,omitempty"`
-	Evidence     []Evidence    `json:"evidence"`
-	Notes        *string       `json:"notes,omitempty"`
+	Code          string        `json:"code"`
+	SourceSet     string        `json:"source_set"`
+	Kind          string        `json:"kind"`
+	Title         string        `json:"title"`
+	TitleEn       *string       `json:"title_en,omitempty"`
+	AgeMonths     *int          `json:"age_months,omitempty"`
+	DueDate       string        `json:"due_date"`
+	WindowStart   string        `json:"window_start"`
+	WindowEnd     string        `json:"window_end,omitempty"`
+	WindowStartAt string        `json:"window_start_at,omitempty"`
+	WindowEndAt   string        `json:"window_end_at,omitempty"`
+	WindowSource  string        `json:"window_source"`
+	Status        string        `json:"status"`
+	UpcomingSoon  bool          `json:"upcoming_soon,omitempty"`
+	Optional      bool          `json:"optional"`
+	SexScope      *string       `json:"sex_scope,omitempty"`
+	SeasonMonths  *string       `json:"season_months,omitempty"`
+	WhatEn        *string       `json:"what_en,omitempty"`
+	WhatID        *string       `json:"what_id,omitempty"`
+	WhyEn         *string       `json:"why_en,omitempty"`
+	WhyID         *string       `json:"why_id,omitempty"`
+	SourceRef     string        `json:"source_ref"`
+	Source        SourceInfo    `json:"source"`
+	Recorded      *RecordedInfo `json:"recorded,omitempty"`
+	Evidence      []Evidence    `json:"evidence"`
+	Notes         *string       `json:"notes,omitempty"`
 }
 
 // Result is the schedule view for one child at one date.
@@ -172,33 +178,6 @@ type window struct {
 	derivedVisitor bool
 }
 
-// AddMonths adds calendar months using Go's AddDate rule (same rule as
-// internal/immunization and internal/milestone).
-func AddMonths(date time.Time, months int) time.Time {
-	return date.AddDate(0, months, 0)
-}
-
-func localDate(t time.Time, loc *time.Location) time.Time {
-	y, m, d := t.In(loc).Date()
-	return time.Date(y, m, d, 0, 0, 0, 0, loc)
-}
-
-// CompletedMonths is the number of whole calendar months between two local
-// dates, using the AddMonths boundary rule.
-func CompletedMonths(birthDate, asOfDate time.Time) int {
-	if asOfDate.Before(birthDate) {
-		return -1
-	}
-	n := 0
-	for !AddMonths(birthDate, n+1).After(asOfDate) {
-		n++
-		if n > 300 {
-			break
-		}
-	}
-	return n
-}
-
 // Compute derives the status of every reference row.
 func Compute(in Input) Result {
 	loc := in.Location
@@ -210,8 +189,8 @@ func Compute(in Input) Result {
 		return Result{}
 	}
 	birth := in.BirthAt.In(loc)
-	birthDate := localDate(birth, loc)
-	asOfDate := localDate(now, loc)
+	birthDate := age.LocalDate(birth, loc)
+	asOfDate := age.LocalDate(now, loc)
 
 	recByCode := map[string]Record{}
 	for _, r := range in.Recorded {
@@ -276,6 +255,12 @@ func Compute(in Input) Result {
 		if !w.end.IsZero() {
 			recipient.WindowEnd = w.end.In(loc).Format("2006-01-02")
 		}
+		if w.hourBased {
+			recipient.WindowStartAt = w.start.In(loc).Format(time.RFC3339)
+			if !w.end.IsZero() {
+				recipient.WindowEndAt = w.end.In(loc).Format(time.RFC3339)
+			}
+		}
 
 		if rec, ok := recByCode[r.Code]; ok {
 			recipient.Status = StatusDone
@@ -320,10 +305,14 @@ func baseDue(r Ref, birth, birthDate time.Time, loc *time.Location) time.Time {
 	switch {
 	case r.AgeMinHours != nil && r.SourceSet == "buku_kia_2024":
 		return birth.Add(time.Duration(*r.AgeMinHours) * time.Hour)
+	case r.AgeMonths != nil && *r.AgeMonths == 0 && r.AgeMinHours != nil:
+		// Tracker rows such as bf_3_5d use the birth instant plus age_min_hours
+		// (72 h) so they are not prematurely due at birth.
+		return birth.Add(time.Duration(*r.AgeMinHours) * time.Hour)
 	case r.AgeMinMonths != nil:
-		return AddMonths(birthDate, *r.AgeMinMonths)
+		return age.AddMonths(birthDate, *r.AgeMinMonths)
 	case r.AgeMonths != nil:
-		return AddMonths(birthDate, *r.AgeMonths)
+		return age.AddMonths(birthDate, *r.AgeMonths)
 	default:
 		return birthDate
 	}
@@ -339,8 +328,8 @@ func deriveWindow(r Ref, refs []Ref, dueByCode map[string]time.Time, birth, birt
 	}
 	// Month-based source window (half-open [min, max)).
 	if r.AgeMinMonths != nil && r.AgeMaxMonths != nil {
-		start := AddMonths(birthDate, *r.AgeMinMonths)
-		end := AddMonths(birthDate, *r.AgeMaxMonths)
+		start := age.AddMonths(birthDate, *r.AgeMinMonths)
+		end := age.AddMonths(birthDate, *r.AgeMaxMonths)
 		return window{start: start, end: end, due: start, source: WindowSourceSource}
 	}
 	// Derived tracker convention: due at nominal age, open until the next
@@ -360,9 +349,9 @@ func deriveWindow(r Ref, refs []Ref, dueByCode map[string]time.Time, birth, birt
 	if end.IsZero() {
 		switch r.Code {
 		case "kemenkes_kpsp_60m":
-			end = AddMonths(birthDate, 66)
+			end = age.AddMonths(birthDate, 66)
 		case "bf_5y":
-			end = AddMonths(birthDate, 72)
+			end = age.AddMonths(birthDate, 72)
 		}
 	}
 	return window{start: due, end: end, due: due, source: WindowSourceTracker, derived: true, derivedVisitor: r.Kind == "visit"}
@@ -379,10 +368,11 @@ func statusAt(now, asOfDate time.Time, w window, kind string, loc *time.Location
 		return StatusNotRecorded, false
 	}
 	if w.derived {
-		if asOfDate.Before(w.due) {
-			return StatusUpcoming, w.due.Sub(asOfDate) <= 14*24*time.Hour
+		dueDate := age.LocalDate(w.due, loc)
+		if asOfDate.Before(dueDate) {
+			return StatusUpcoming, dueDate.Sub(asOfDate) <= 14*24*time.Hour
 		}
-		if w.end.IsZero() || asOfDate.Before(localDate(w.end, loc)) {
+		if w.end.IsZero() || asOfDate.Before(age.LocalDate(w.end, loc)) {
 			if w.derivedVisitor {
 				return StatusDue, false
 			}
@@ -411,8 +401,8 @@ func evidenceInWindow(w window, events []EvidenceEvent, loc *time.Location) []Ev
 		if w.hourBased {
 			in = !at.Before(w.start) && !at.After(w.end)
 		} else {
-			d := localDate(at, loc)
-			if !d.Before(localDate(w.start, loc)) && (w.end.IsZero() || d.Before(localDate(w.end, loc))) {
+			d := age.LocalDate(at, loc)
+			if !d.Before(age.LocalDate(w.start, loc)) && (w.end.IsZero() || d.Before(age.LocalDate(w.end, loc))) {
 				in = true
 			}
 		}
