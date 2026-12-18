@@ -37,15 +37,25 @@ type Manager struct {
 	db        *sql.DB
 	dir       string
 	retention int
+	prefix    string
 	now       func() time.Time
 }
 
 // New returns a Manager. retention <= 0 keeps every snapshot.
 func New(db *sql.DB, dir string, retention int, now func() time.Time) *Manager {
+	return NewWithPrefix(db, dir, retention, prefix, now)
+}
+
+// NewWithPrefix is New with a custom filename prefix; snapshots with a
+// different prefix are invisible to this manager's List and prune.
+func NewWithPrefix(db *sql.DB, dir string, retention int, p string, now func() time.Time) *Manager {
 	if now == nil {
 		now = time.Now
 	}
-	return &Manager{db: db, dir: dir, retention: retention, now: now}
+	if p == "" {
+		p = prefix
+	}
+	return &Manager{db: db, dir: dir, retention: retention, prefix: p, now: now}
 }
 
 // Run writes one snapshot and prunes older ones. It returns the new snapshot path.
@@ -60,7 +70,7 @@ func (m *Manager) Run(ctx context.Context) (File, error) {
 		_ = err
 	}
 
-	name := prefix + m.now().UTC().Format(layout) + ext
+	name := m.prefix + m.now().UTC().Format(layout) + ext
 	path := filepath.Join(m.dir, name)
 	if _, err := os.Stat(path); err == nil {
 		return File{}, fmt.Errorf("backup %s already exists", path)
@@ -127,7 +137,7 @@ func (m *Manager) List() ([]File, error) {
 	}
 	var out []File
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) || !strings.HasSuffix(e.Name(), ext) {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), m.prefix) || !strings.HasSuffix(e.Name(), ext) {
 			continue
 		}
 		info, err := e.Info()

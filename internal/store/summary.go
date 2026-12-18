@@ -52,6 +52,13 @@ type DiaperSummary struct {
 	StoolFromNote int `json:"stool_records_from_note"`
 }
 
+// MeasurementSummary is the growth part of a daily summary: how many
+// measurement events were recorded that day, and the latest of them.
+type MeasurementSummary struct {
+	Count  int          `json:"count"`
+	Latest *Measurement `json:"latest"`
+}
+
 // TimelineEntry is one line of the chronological day view.
 type TimelineEntry struct {
 	At         time.Time `json:"at"`
@@ -72,18 +79,19 @@ type DataQuality struct {
 
 // Summary is the daily summary payload.
 type Summary struct {
-	Date        string          `json:"date"`
-	Timezone    string          `json:"timezone"`
-	GeneratedAt time.Time       `json:"generated_at"`
-	RangeStart  time.Time       `json:"range_start"`
-	RangeEnd    time.Time       `json:"range_end"`
-	EventCount  int             `json:"event_count"`
-	FirstEvent  *time.Time      `json:"first_event_at"`
-	LastEvent   *time.Time      `json:"last_event_at"`
-	Feeding     FeedingSummary  `json:"feeding"`
-	Diaper      DiaperSummary   `json:"diaper"`
-	Timeline    []TimelineEntry `json:"timeline"`
-	DataQuality DataQuality     `json:"data_quality"`
+	Date        string             `json:"date"`
+	Timezone    string             `json:"timezone"`
+	GeneratedAt time.Time          `json:"generated_at"`
+	RangeStart  time.Time          `json:"range_start"`
+	RangeEnd    time.Time          `json:"range_end"`
+	EventCount  int                `json:"event_count"`
+	FirstEvent  *time.Time         `json:"first_event_at"`
+	LastEvent   *time.Time         `json:"last_event_at"`
+	Feeding     FeedingSummary     `json:"feeding"`
+	Diaper      DiaperSummary      `json:"diaper"`
+	Measurement MeasurementSummary `json:"measurement"`
+	Timeline    []TimelineEntry    `json:"timeline"`
+	DataQuality DataQuality        `json:"data_quality"`
 }
 
 const adequacyNote = "Counts describe recorded events only. Zero means nothing was recorded for that category — " +
@@ -97,8 +105,10 @@ func (s *Store) DailySummary(ctx context.Context, date string) (Summary, error) 
 		return Summary{}, &domain.ValidationError{Field: "date", Code: "invalid_value", Message: err.Error()}
 	}
 
+	// Limit -1: aggregate every event of the day. The 200-row page limit is for
+	// query_events clients, not for computing the day's totals.
 	events, total, err := s.QueryEvents(ctx, QueryFilter{
-		From: start, To: end, Kind: "", Limit: 200, Offset: 0, IncludeVoid: false,
+		From: start, To: end, Kind: "", Limit: -1, Offset: 0, IncludeVoid: false,
 	})
 	if err != nil {
 		return Summary{}, err
@@ -140,6 +150,13 @@ func (s *Store) DailySummary(ctx context.Context, date string) (Summary, error) 
 			accumulateFeeding(&sum.Feeding, ev)
 		case domain.KindDiaper:
 			accumulateDiaper(&sum.Diaper, ev)
+		case domain.KindMeasurement:
+			if ev.Measurement != nil {
+				sum.Measurement.Count++
+				// Events arrive in chronological order, so the last one wins.
+				m := *ev.Measurement
+				sum.Measurement.Latest = &m
+			}
 		}
 	}
 

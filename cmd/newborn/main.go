@@ -34,7 +34,7 @@ import (
 )
 
 // Version is the service version, overridden at build time with -X.
-var Version = "1.0.0"
+var Version = "1.1.0"
 
 func main() {
 	cmd := "serve"
@@ -102,9 +102,11 @@ commands:
 
 func openStore(cfg *config.Config) (*store.Store, error) {
 	st, err := store.Open(context.Background(), cfg.DBPath, store.Options{
-		Location:        cfg.Location,
-		MaxBackfill:     cfg.MaxBackfill,
-		FutureTolerance: cfg.FutureTolerance,
+		Location:                    cfg.Location,
+		MaxBackfill:                 cfg.MaxBackfill,
+		FutureTolerance:             cfg.FutureTolerance,
+		PreMigrateSnapshotDir:       cfg.BackupDir,
+		PreMigrateSnapshotRetention: cfg.BackupRetention,
 	})
 	if err != nil {
 		return nil, err

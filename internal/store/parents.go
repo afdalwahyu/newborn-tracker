@@ -181,8 +181,11 @@ func (s *Store) UpsertParents(ctx context.Context, seeds []ParentSeed) (int, err
 		case err != nil:
 			return 0, err
 		default:
+			// Never touch `active` here: deactivation is an operator decision and
+			// must survive the next process start. A parent removed from the
+			// allow-list is left as-is too (never silently deactivated).
 			_, err = tx.ExecContext(ctx,
-				`UPDATE parents SET alt_wa_ids = ?, display_name = ?, role = ?, active = 1, updated_at = ?
+				`UPDATE parents SET alt_wa_ids = ?, display_name = ?, role = ?, updated_at = ?
 				 WHERE id = ?`,
 				aliases, seed.DisplayName, role, now, existing)
 		}
@@ -223,18 +226,46 @@ func (s *Store) ListParents(ctx context.Context) ([]Parent, error) {
 }
 
 // SetParentActive enables or disables a parent by WhatsApp identifier (primary
-// JID or alias).
+// JID or alias). It looks the row up without the active filter so an inactive
+// parent can be reactivated; the lookup still proves the identifier belongs to
+// exactly one row.
 func (s *Store) SetParentActive(ctx context.Context, waID string, active bool) error {
-	p, err := s.LookupParent(ctx, waID)
+	waID = strings.TrimSpace(waID)
+	if waID == "" {
+		return ErrUnknownSender
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, wa_id, alt_wa_ids FROM parents`)
 	if err != nil {
-		if errors.Is(err, ErrInactive) {
-			// Already inactive: still report success for an idempotent deactivate.
-			return nil
+		return fmt.Errorf("lookup parent: %w", err)
+	}
+	var (
+		match   string
+		matches int
+	)
+	for rows.Next() {
+		var id, primary, aliases string
+		if err := rows.Scan(&id, &primary, &aliases); err != nil {
+			rows.Close()
+			return err
 		}
+		if primary != waID && !contains(decodeAliases(aliases), waID) {
+			continue
+		}
+		matches++
+		match = id
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return err
+	}
+	switch {
+	case matches == 0:
+		return ErrUnknownSender
+	case matches > 1:
+		return fmt.Errorf("%w: identifier %s is configured for more than one parent", ErrConflict, waID)
 	}
 	_, err = s.db.ExecContext(ctx,
 		`UPDATE parents SET active = ?, updated_at = ? WHERE id = ?`,
-		boolToInt(&active), formatTime(s.now()), p.ID)
+		boolToInt(&active), formatTime(s.now()), match)
 	return err
 }
