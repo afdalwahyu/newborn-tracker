@@ -1,6 +1,6 @@
 # Phase 3 implementation note — milestones, checkups, guidance
 
-Branch `child-health-phase-3`, schema 9, version 1.4.2, 16 MCP tools (11 existing
+Branch `child-health-phase-3`, schema 9, version 1.4.3, 16 MCP tools (11 existing
 unchanged + 5 new). Migration `0007_milestones_checkups.sql` is generated from the
 verified files in `/root/child-health/data/`; the post-0007 wording corrections in
 `0008` and `0009` are mirrored back into those files.
@@ -114,12 +114,12 @@ untouched; the new ids use the `S_…` prefix so there is no collision. Total
 - `newborn milestones [--json] [--as-of YYYY-MM-DD] [--source cdc|kpsp]` →
   `{as_of, birth_date, age:{days,months,corrected_age,corrected_age_days?,
   corrected_age_months?,correction_days?,corrected_age_label?,age_basis},
-  upcoming_window_days, status_key, status_text_id, counts, sources, items:[…],
-  notes}`. Each item: `{code,source_set,age_months,domain,text_orig,text_id?,
+  upcoming_window_days, status_key, status_text, status_text_id, counts, sources,
+  items:[…], notes, notes_id}`. Each item: `{code,source_set,age_months,domain,text_orig,text_id?,
   is_screening,source_ref,status,band_due_date,observed?}`. `--source cdc` maps
   to `cdc2022`, `kpsp` to `kpsp`.
 - `newborn checkups [--json] [--as-of YYYY-MM-DD] [--include-weigh]` →
-  `{as_of,birth_date,birth_at,include_weigh,counts,next,checkups,notes}`. Each
+  `{as_of,birth_date,birth_at,include_weigh,counts,next,checkups,notes,notes_id}`. Each
   row: `{code,source_set,kind,title,title_en?,age_months?,due_date,window_start,
   window_end?,window_start_at?,window_end_at?,window_source,status,upcoming_soon?,
   optional,sex_scope?,season_months?,what_en?,what_id?,why_en?,why_id?,
@@ -134,9 +134,12 @@ untouched; the new ids use the `S_…` prefix so there is no collision. Total
 Human CLI output for milestones, checkups and guidance is Indonesian and
 descriptive ("belum terlihat — sampaikan saat kontrol berikutnya", "tidak ada
 catatan; bila sudah dilakukan, catat", "saatnya kontrol (konvensi pelacak)",
-"masa kontrol berlangsung"). The CLI prints fixed Indonesian explanatory notes
-under `Catatan:`; the English `notes` array remains in the JSON/MCP payload.
-Status keys and labels are descriptive and use no overdue wording; the
+"masa kontrol berlangsung"). Tracker-authored wording is a bilingual pair with
+one home: `status_text` (English) and `status_text_id` (Indonesian) on the
+milestone result, `notes` / `notes_id` on milestones and checkups, and
+`checkup.StatusText` for checkup status labels. The CLI prints `notes_id`
+under `Catatan:` and never keeps its own copy of a label; `notes` is the
+English sibling for JSON/MCP. Status keys and labels are descriptive and use no overdue wording; the
 explanatory notes quote the prohibitions, while official source terms such as
 KPSP `Penyimpangan` and the Permenkes title are kept verbatim in the cited
 source text.
@@ -162,7 +165,8 @@ evidence-never-done / not_recorded / weigh next exclusion, guidance edges,
 `conflict_note_id`, multiple cards and the vitamin D `[0,13)`/`[13,60)` switch
 at 12/13 months, store milestone/checkup idempotency + correction validation
 (code existence, duplicate-code conflict, before-birth bound) + summary
-isolation, and MCP contract (16 tools, schemas, e2e milestone/checkup/guidance
+isolation, bilingual milestone/checkup status and notes labels (same length, no
+Indonesian label leaked into the English notes), and MCP contract (16 tools, schemas, e2e milestone/checkup/guidance
 flow, argument validation and nested milestone/checkup corrections).
 
 ## Release check (mandatory before deploy)

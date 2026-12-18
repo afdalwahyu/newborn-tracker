@@ -50,6 +50,34 @@ const (
 	WindowSourceTracker = "tracker_convention"
 )
 
+// NotRecordedTextEN/NotRecordedTextID are the parent-facing wording for a
+// closed window with no record. English is the payload default; the Indonesian
+// text is the `_id` sibling the CLI and parent replies show.
+const (
+	NotRecordedTextEN = "no record; record it if it happened"
+	NotRecordedTextID = "tidak ada catatan; bila sudah dilakukan, catat"
+)
+
+// StatusText returns the English and Indonesian parent-facing wording for a
+// checkup status key. The status key stays the machine enum; these labels are
+// what the CLI and replies show.
+func StatusText(status string) (en, id string) {
+	switch status {
+	case StatusDone:
+		return "recorded", "tercatat"
+	case StatusWindowOpen:
+		return "window open", "masa kontrol berlangsung"
+	case StatusDue:
+		return "due now (tracker convention)", "saatnya kontrol (konvensi pelacak)"
+	case StatusUpcoming:
+		return "upcoming", "akan datang"
+	case StatusNotRecorded:
+		return NotRecordedTextEN, NotRecordedTextID
+	default:
+		return status, status
+	}
+}
+
 // SourceInfo names the reference document behind a checkup row.
 type SourceInfo struct {
 	ID    string `json:"id"`
@@ -155,6 +183,7 @@ type Result struct {
 	Next         *Status        `json:"next,omitempty"`
 	Checkups     []Status       `json:"checkups"`
 	Notes        []string       `json:"notes"`
+	NotesID      []string       `json:"notes_id"`
 }
 
 // Input is everything Compute needs.
@@ -218,6 +247,7 @@ func Compute(in Input) Result {
 		},
 		Checkups: []Status{},
 		Notes:    []string{},
+		NotesID:  []string{},
 	}
 
 	seenTracker := false
@@ -294,10 +324,17 @@ func Compute(in Input) Result {
 	if seenTracker {
 		out.Notes = append(out.Notes,
 			"Bright Futures visits and derived screening rows have no source window: due at the nominal age and open until the next scheduled item of the same source set and kind (window_source tracker_convention, not an AAP/Permenkes window). The last in-scope KPSP band (60 months) closes at 66 months, the next Permenkes screening age; bf_5y closes at the 6-year visit (72 months), the next AAP visit.")
+		out.NotesID = append(out.NotesID,
+			"Kunjungan Bright Futures dan baris skrining turunan tidak memiliki rentang dari sumber: dijadwalkan pada usia nominal dan terbuka sampai jadwal berikutnya dari sumber dan jenis yang sama (window_source tracker_convention, bukan rentang AAP/Permenkes). Band KPSP terakhir (60 bulan) berakhir pada 66 bulan, usia skrining Permenkes berikutnya; bf_5y berakhir pada kunjungan usia 6 tahun (72 bulan), kunjungan AAP berikutnya.")
 	}
 	out.Notes = append(out.Notes,
 		"done comes only from a recorded checkup event. Immunisation and measurement events inside a window are listed as evidence and never complete a checkup.",
-		"A closed window with no record is not_recorded: 'tidak ada catatan; bila sudah dilakukan, catat'. It does not mean the visit did not happen.")
+		"Hour-based source windows apply only to buku_kia_2024 rows; bf_3_5d stays tracker_convention, due 72 h after birth and open until the next scheduled item.",
+		"A closed window with no record is not_recorded: '"+NotRecordedTextID+"'. It does not mean the visit did not happen.")
+	out.NotesID = append(out.NotesID,
+		"Status selesai hanya berasal dari catatan kontrol. Imunisasi dan pengukuran di dalam rentang waktu hanya menjadi bukti dan tidak menyelesaikan kontrol.",
+		"Rentang jam sumber hanya berlaku untuk baris Buku KIA (buku_kia_2024); bf_3_5d memakai konvensi pelacak, jatuh tempo 72 jam setelah lahir dan terbuka sampai jadwal berikutnya.",
+		"Masa kontrol yang sudah tertutup tanpa catatan berstatus not_recorded: '"+NotRecordedTextID+"'. Ini tidak berarti kontrol tersebut tidak dilakukan.")
 	return out
 }
 

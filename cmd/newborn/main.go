@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/afdalwahyu/newborn-tracker/internal/backup"
+	"github.com/afdalwahyu/newborn-tracker/internal/checkup"
 	"github.com/afdalwahyu/newborn-tracker/internal/config"
 	"github.com/afdalwahyu/newborn-tracker/internal/domain"
 	"github.com/afdalwahyu/newborn-tracker/internal/growth"
@@ -35,7 +36,7 @@ import (
 )
 
 // Version is the service version, overridden at build time with -X.
-var Version = "1.4.2"
+var Version = "1.4.3"
 
 func main() {
 	cmd := "serve"
@@ -964,34 +965,26 @@ func runMilestones(args []string) error {
 		}
 	}
 	printBucket("observed", "Terlihat")
-	printBucket("not_observed", "Belum terlihat — sampaikan saat kontrol berikutnya")
+	printBucket("not_observed", capFirst(res.StatusTextID))
 	printBucket("upcoming", "Akan datang")
 	fmt.Println("Catatan:")
-	fmt.Println("  Milestone adalah daftar pemantauan dan KPSP adalah petunjuk skrining; ini bukan diagnosis dan tidak ada skor yang dihitung.")
-	fmt.Println("  Item yang ditandai belum terlihat adalah pengingat untuk disampaikan saat kontrol berikutnya, bukan label keterlambatan.")
+	for _, n := range res.NotesID {
+		fmt.Println("  " + n)
+	}
 	return nil
+}
+
+// capFirst upper-cases the first character of s, leaving the rest unchanged.
+func capFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // ---------------------------------------------------------------------------
 // checkups
 // ---------------------------------------------------------------------------
-
-func checkupStatusID(status string) string {
-	switch status {
-	case "done":
-		return "tercatat"
-	case "window_open":
-		return "masa kontrol berlangsung"
-	case "due":
-		return "saatnya kontrol (konvensi pelacak)"
-	case "upcoming":
-		return "akan datang"
-	case "not_recorded":
-		return "tidak ada catatan; bila sudah dilakukan, catat"
-	default:
-		return status
-	}
-}
 
 // formatLocalAt renders an RFC3339 timestamp in the household timezone as a
 // readable local date-time, falling back to the raw value when parsing fails.
@@ -1039,7 +1032,8 @@ func runCheckups(args []string) error {
 	}
 	fmt.Printf("Kontrol per %s (lahir %s)\n", res.AsOf, res.BirthDate)
 	if res.Next != nil {
-		fmt.Printf("Berikutnya: %s — %s [%s]", res.Next.Code, res.Next.Title, checkupStatusID(res.Next.Status))
+		_, statusID := checkup.StatusText(res.Next.Status)
+		fmt.Printf("Berikutnya: %s — %s [%s]", res.Next.Code, res.Next.Title, statusID)
 		if res.Next.DueDate != "" {
 			fmt.Printf(" (tanggal %s)", res.Next.DueDate)
 		}
@@ -1054,7 +1048,8 @@ func runCheckups(args []string) error {
 		fmt.Println()
 	}
 	for _, c := range res.Checkups {
-		line := fmt.Sprintf("  [%s] %s — %s", c.Code, c.Title, checkupStatusID(c.Status))
+		_, statusID := checkup.StatusText(c.Status)
+		line := fmt.Sprintf("  [%s] %s — %s", c.Code, c.Title, statusID)
 		if c.WindowEnd != "" || c.WindowEndAt != "" {
 			start, end := c.WindowStart, c.WindowEnd
 			if c.WindowStartAt != "" {
@@ -1081,9 +1076,9 @@ func runCheckups(args []string) error {
 		}
 	}
 	fmt.Println("Catatan:")
-	fmt.Println("  Status selesai hanya berasal dari catatan kontrol. Imunisasi dan pengukuran di dalam rentang waktu hanya menjadi bukti dan tidak menyelesaikan kontrol.")
-	fmt.Println("  Baris dengan konvensi pelacak dijadwalkan pada usia nominal dan terbuka sampai jadwal berikutnya; ini konvensi pelacak, bukan rentang dari sumber resmi.")
-	fmt.Println("  Rentang jam sumber hanya berlaku untuk baris Buku KIA; bf_3_5d memakai konvensi pelacak dengan jatuh tempo 72 jam setelah lahir.")
+	for _, n := range res.NotesID {
+		fmt.Println("  " + n)
+	}
 	return nil
 }
 

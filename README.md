@@ -121,7 +121,7 @@ for reads as well as writes.
 | `get_checkup_status` | Checkup windows, status, source line, next item, evidence |
 | `get_guidance` | Age-matched parent guidance cards with source lines |
 
-Milestones/checkups/guidance (schema 9, v1.4.2): the reference seed is CDC 2022
+Milestones/checkups/guidance (schema 9, v1.4.3): the reference seed is CDC 2022
 (159 items), KPSP Permenkes 66/2014 (138 items; the 42- and 48-month forms print
 9 each), Bright Futures 2025 + Buku KIA 2024 (96 checkup rows) and 12 guidance
 cards in 5 topics. Status keys and labels are descriptive: `not_observed` is
@@ -139,7 +139,10 @@ claims in the tracker's own labels and notes, while official source terms (KPSP
 CLI: `newborn milestones [--json]
 [--as-of] [--source cdc|kpsp]`, `newborn checkups [--json] [--as-of]
 [--include-weigh]`, `newborn guidance [--json] [--as-of]`. CLI human output is
-Indonesian with fixed Indonesian notes; the English `notes` stay JSON/MCP-only.
+Indonesian and prints the Indonesian translations the payload already carries
+(`notes_id`, `status_text_id`); the English `notes`/`status_text` stay the
+JSON/MCP default. Tracker-authored wording lives in one place as bilingual pairs
+(`status_text`/`status_text_id`, `notes`/`notes_id`, `checkup.StatusText`).
 Migration `0009_phase3_conflict_note_text.sql` rewrites the Indonesian
 `conflict_note_id` text on cards 9–12 in parent-facing wording with no internal
 report paths (`0008` introduced the column; `0009` replaced its text).
