@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """End-to-end smoke test against a *running* tracker container.
 
-It talks MCP over stdio through `docker exec`, exactly like the Hermes gateway
-does, and signs caller identities exactly like the identity adapter plugin does.
-Use it to prove a deployment works before wiring WhatsApp:
+It talks MCP over stdio through `docker exec`, like any MCP host does, and signs
+caller identities like a trusted gateway adapter does.
+Use it to prove a deployment works before wiring a chat platform:
 
     ./scripts/smoke.py --container newborn-tracker
     ./scripts/smoke.py --container newborn-tracker-smoke --reset
@@ -129,8 +129,8 @@ def main() -> int:
         print("FAIL  container has no NEWBORN_IDENTITY_SECRET")
         return 1
 
-    father = envelope(secret, args.father, "Afdal", args.group, "group", f"SMOKE-{uuid.uuid4().hex}")
-    mother = envelope(secret, args.mother, "Rizka", args.group, "group", f"SMOKE-{uuid.uuid4().hex}")
+    father = envelope(secret, args.father, "Parent One", args.group, "group", f"SMOKE-{uuid.uuid4().hex}")
+    mother = envelope(secret, args.mother, "Parent Two", args.group, "group", f"SMOKE-{uuid.uuid4().hex}")
     outsider = envelope(secret, "628999999999@s.whatsapp.net", "Guest", args.group, "group", "SMOKE-X")
     forged = dict(father, sig="0" * 64)
 
@@ -142,9 +142,10 @@ def main() -> int:
 
         tools = client.request("tools/list", {})["tools"]
         names = {t["name"] for t in tools}
-        expected = {"record_feeding", "record_diaper", "get_daily_summary", "query_events",
-                    "correct_event", "get_baby_profile"}
-        check("all six tools listed", names == expected, f"got {sorted(names)}")
+        expected = {"record_feeding", "record_diaper", "record_measurement", "record_immunization",
+                    "get_daily_summary", "query_events", "correct_event", "get_baby_profile",
+                    "assess_growth", "get_growth_chart", "get_immunization_status"}
+        check("all eleven tools listed", names == expected, f"got {sorted(names)}")
 
         is_err, body = client.call("record_diaper", {"classification": "wet"})
         check("unsigned call rejected", is_err and body["error"]["code"] == "unauthenticated")

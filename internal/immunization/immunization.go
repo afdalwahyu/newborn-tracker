@@ -304,7 +304,7 @@ func Compute(in Input) StatusResult {
 				// rule at all). The design text mentions "no catch-up rule" under
 				// missed; the conservative reading taken here is that a dose with
 				// no official ceiling is late (overdue) and still worth giving
-				// (continue, never restart), with no invented interval. The Ezhar
+				// (continue, never restart), with no invented interval. The TestBaby
 				// fixture (HB-0 at 2026-12-18, no hepB catch-up row) requires
 				// overdue rather than missed.
 				ds.Status = StatusOverdue

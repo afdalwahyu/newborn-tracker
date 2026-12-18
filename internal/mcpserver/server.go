@@ -1,10 +1,9 @@
 // Package mcpserver exposes the tracker over the Model Context Protocol.
 //
-// Transport is stdio, launched inside the container by the Hermes gateway
-// (`docker exec -i newborn-tracker /app/newborn mcp`). Hermes' own MCP
-// configuration for this deployment is stdio-only (command + args), so no
-// network listener, HTTP auth or TLS is required: there is no public endpoint to
-// defend. See docs/HERMES.md for why this is the compatible choice.
+// Transport is stdio, launched inside the container by an MCP host or gateway
+// adapter (`docker exec -i newborn-tracker /app/newborn mcp`). Stdio needs no
+// network listener, HTTP auth or TLS: there is no public endpoint to defend.
+// See docs/INTEGRATIONS.md for the host and identity-adapter contract.
 package mcpserver
 
 import (
@@ -125,7 +124,7 @@ func (s *Server) authenticate(ctx context.Context, req mcp.CallToolRequest) (*ca
 	raw, has := args["_identity"]
 	if !has || raw == nil {
 		return nil, errUnauthenticated(
-			"this tool needs the signed caller identity that the Hermes adapter injects; " +
+			"this tool needs the signed caller identity that a trusted gateway adapter injects; " +
 				"no _identity was provided")
 	}
 	rawJSON, err := json.Marshal(raw)

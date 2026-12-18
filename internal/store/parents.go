@@ -29,8 +29,8 @@ type ParentSeed struct {
 }
 
 // Actor is the authenticated caller for one tool call: who sent the message,
-// where, and which message it was. It is built from the signed envelope that the
-// Hermes identity adapter injects — never from tool arguments.
+// where, and which message it was. It is built from the signed envelope that a
+// trusted gateway identity adapter injects — never from tool arguments.
 type Actor struct {
 	Parent      Parent
 	ChatID      string

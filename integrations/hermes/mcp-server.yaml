@@ -1,9 +1,21 @@
-# Registered in ~/.hermes/config.yaml by:
-#   hermes mcp add newborn-tracker --command docker \
-#     --args exec -i newborn-tracker /app/newborn mcp
-# Shown here for review and for rebuilding the host.
+# Example Hermes MCP server entry for ~/.hermes/config.yaml.
+# Hermes is one example host, not a requirement. Merge this under the existing
+# mcp_servers map; the command and container name are examples.
 mcp_servers:
   newborn-tracker:
     command: docker
     args: ["exec", "-i", "newborn-tracker", "/app/newborn", "mcp"]
     enabled: true
+
+# Signed mode also needs the identity adapter plugin, which reads the trusted
+# Hermes session values and injects the signed _identity envelope:
+#
+# plugins:
+#   enabled:
+#     - newborn_identity
+#   entries:
+#     newborn_identity:
+#       env:
+#         NEWBORN_IDENTITY_SECRET: ${NEWBORN_IDENTITY_SECRET}
+#
+# Local mode (NEWBORN_AUTH_MODE=local) does not need the plugin or a secret.

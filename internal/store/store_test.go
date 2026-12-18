@@ -40,8 +40,8 @@ func newStore(t *testing.T) *store.Store {
 	t.Cleanup(func() { st.Close() })
 
 	_, err = st.UpsertParents(context.Background(), []store.ParentSeed{
-		{WaID: "628111@s.whatsapp.net", DisplayName: "Afdal", Role: "father"},
-		{WaID: "628222@s.whatsapp.net", DisplayName: "Rizka", Role: "mother",
+		{WaID: "628111@s.whatsapp.net", DisplayName: "Parent One", Role: "father"},
+		{WaID: "628222@s.whatsapp.net", DisplayName: "Parent Two", Role: "mother",
 			AltWaIDs: []string{"100000000000002@lid"}},
 	})
 	if err != nil {
@@ -125,7 +125,7 @@ func TestRecordFeedingAndDiaperAreSharedBetweenParents(t *testing.T) {
 	for _, e := range events {
 		kinds[e.Kind] = e.RecordedBy.DisplayName
 	}
-	if kinds["feeding"] != "Afdal" || kinds["diaper"] != "Rizka" {
+	if kinds["feeding"] != "Parent One" || kinds["diaper"] != "Parent Two" {
 		t.Fatalf("attribution wrong: %#v", kinds)
 	}
 }
@@ -361,7 +361,7 @@ func TestCorrectionPreservesHistoryAndAudit(t *testing.T) {
 	if len(revs) != 1 {
 		t.Fatalf("expected 1 revision, got %d", len(revs))
 	}
-	if revs[0].ChangedByName != "Rizka" || revs[0].Reason == "" {
+	if revs[0].ChangedByName != "Parent Two" || revs[0].Reason == "" {
 		t.Fatalf("revision not attributed: %#v", revs[0])
 	}
 	if string(revs[0].Before) == "" || string(revs[0].After) == "" {

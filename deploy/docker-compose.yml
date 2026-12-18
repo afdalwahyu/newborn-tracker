@@ -1,7 +1,7 @@
 # Newborn Tracker — production compose file.
 #
 # Design notes
-#   * No published ports. The MCP transport is stdio: Hermes launches
+#   * No published ports. The MCP transport is stdio: an MCP host launches
 #     `docker exec -i newborn-tracker /app/newborn mcp`, so there is no network
 #     listener to authenticate, and no public endpoint exists.
 #   * The container network is `internal`, so the tracker has no outbound or
