@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/domain"
+	"github.com/afdalwahyu/newborn-tracker/internal/domain"
 )
 
 // Correction is a full-record amendment. Supplying the kind-specific payload

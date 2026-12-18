@@ -1,4 +1,4 @@
-module github.com/afdalwahyu/baby-tracker
+module github.com/afdalwahyu/newborn-tracker
 
 go 1.25.14
 

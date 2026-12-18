@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/store"
+	"github.com/afdalwahyu/newborn-tracker/internal/store"
 )
 
 // Handler builds the status mux.

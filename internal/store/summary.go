@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/domain"
+	"github.com/afdalwahyu/newborn-tracker/internal/domain"
 )
 
 // AmountTotal aggregates one supplementation kind. KnownTotalML is nil when no

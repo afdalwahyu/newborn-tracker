@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/domain"
-	"github.com/afdalwahyu/baby-tracker/internal/store"
+	"github.com/afdalwahyu/newborn-tracker/internal/domain"
+	"github.com/afdalwahyu/newborn-tracker/internal/store"
 )
 
 // buildV3 creates a schema-3 database populated with the same shape as the live

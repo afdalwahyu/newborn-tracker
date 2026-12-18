@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/growth"
-	"github.com/afdalwahyu/baby-tracker/internal/growthdata"
+	"github.com/afdalwahyu/newborn-tracker/internal/growth"
+	"github.com/afdalwahyu/newborn-tracker/internal/growthdata"
 )
 
 func near(t *testing.T, name string, got, want, tol float64) {

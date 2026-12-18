@@ -10,9 +10,9 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/afdalwahyu/baby-tracker/internal/domain"
-	"github.com/afdalwahyu/baby-tracker/internal/growth"
-	"github.com/afdalwahyu/baby-tracker/internal/store"
+	"github.com/afdalwahyu/newborn-tracker/internal/domain"
+	"github.com/afdalwahyu/newborn-tracker/internal/growth"
+	"github.com/afdalwahyu/newborn-tracker/internal/store"
 )
 
 // ---------------------------------------------------------------------------

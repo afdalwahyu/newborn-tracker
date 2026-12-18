@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/domain"
-	"github.com/afdalwahyu/baby-tracker/internal/immunization"
+	"github.com/afdalwahyu/newborn-tracker/internal/domain"
+	"github.com/afdalwahyu/newborn-tracker/internal/immunization"
 )
 
 // Immunization is the immunisation-specific projection of an event.

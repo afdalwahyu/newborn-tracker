@@ -9,7 +9,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/growthdata"
+	"github.com/afdalwahyu/newborn-tracker/internal/growthdata"
 )
 
 const (

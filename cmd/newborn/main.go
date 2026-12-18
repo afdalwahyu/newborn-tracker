@@ -24,14 +24,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/backup"
-	"github.com/afdalwahyu/baby-tracker/internal/config"
-	"github.com/afdalwahyu/baby-tracker/internal/domain"
-	"github.com/afdalwahyu/baby-tracker/internal/growth"
-	"github.com/afdalwahyu/baby-tracker/internal/httpapi"
-	"github.com/afdalwahyu/baby-tracker/internal/logging"
-	"github.com/afdalwahyu/baby-tracker/internal/mcpserver"
-	"github.com/afdalwahyu/baby-tracker/internal/store"
+	"github.com/afdalwahyu/newborn-tracker/internal/backup"
+	"github.com/afdalwahyu/newborn-tracker/internal/config"
+	"github.com/afdalwahyu/newborn-tracker/internal/domain"
+	"github.com/afdalwahyu/newborn-tracker/internal/growth"
+	"github.com/afdalwahyu/newborn-tracker/internal/httpapi"
+	"github.com/afdalwahyu/newborn-tracker/internal/logging"
+	"github.com/afdalwahyu/newborn-tracker/internal/mcpserver"
+	"github.com/afdalwahyu/newborn-tracker/internal/store"
 )
 
 // Version is the service version, overridden at build time with -X.

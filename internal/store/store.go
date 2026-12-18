@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/backup"
+	"github.com/afdalwahyu/newborn-tracker/internal/backup"
 
 	_ "modernc.org/sqlite"
 )

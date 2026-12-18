@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/afdalwahyu/baby-tracker/internal/domain"
-	"github.com/afdalwahyu/baby-tracker/internal/store"
+	"github.com/afdalwahyu/newborn-tracker/internal/domain"
+	"github.com/afdalwahyu/newborn-tracker/internal/store"
 )
 
 var jakarta = mustLoad("Asia/Jakarta")
