@@ -1,12 +1,12 @@
 BINARY := bin/newborn
-VERSION := 1.0.0
+VERSION := $(shell cat VERSION)
 
 # Build with the same constraints the container uses.
 GOFLAGS := -trimpath
 LDFLAGS := -s -w -X main.Version=$(VERSION)
 export CGO_ENABLED := 0
 
-.PHONY: all build test test-race vet fmt lint compose-up compose-down compose-logs clean
+.PHONY: all build test test-race vet fmt lint compose-up compose-down compose-logs clean version
 
 all: build
 
@@ -41,3 +41,6 @@ compose-logs:
 
 clean:
 	rm -rf bin
+
+version:
+	@echo $(VERSION)

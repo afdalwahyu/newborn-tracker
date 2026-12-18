@@ -24,14 +24,38 @@ app, a baby-tracker UI, or medical guidance.
 
 ## Reference data
 
-The checkup, milestone and guidance layers are seeded from a dated snapshot
-(researched 2026-12-18): Indonesian guidance — Kemenkes KMK 1098/2024 as
-amended, Buku KIA 2024, Permenkes 66/2014 (KPSP), IDAI — with CDC 2022
-milestones and AAP Bright Futures 2025 as comparison. WHO Child Growth Standards
-tables are bundled for z-scores. The reports behind the seeds are in `research/`,
-and [docs/REFERENCES.md](docs/REFERENCES.md) lists sources, dates and reuse terms.
+The seeded reference data is Indonesia-first, from a dated snapshot (researched
+2026-12-18): Kemenkes KMK 1098/2024 as amended, Buku KIA 2024, Permenkes 66/2014
+(KPSP) and IDAI, with CDC 2022 milestones and AAP Bright Futures 2025 as
+comparison. WHO Child Growth Standards tables are bundled for z-scores. The
+reports behind the seeds are in `research/`, and
+[docs/REFERENCES.md](docs/REFERENCES.md) lists sources, dates and reuse terms.
 Not clinical advice: verify current schedules with the official source or a
 clinician.
+
+### Outside Indonesia
+
+There is no country setting, and every seeded schedule is returned for every
+child unless the call filters it.
+
+* **Immunisation** — Kemenkes (`kemenkes_2024_amended_2026`) is the default
+  schedule and IDAI 2027 is the comparison; pick one with `schedule_id` on
+  `get_immunization_status` or `--schedule` on the CLI.
+* **Milestones** — KPSP (Indonesian original) and CDC 2022 (English, plus an
+  Indonesian translation) are both seeded; `source=cdc|kpsp` narrows the
+  checklist, omit it for both, and no other source value is accepted.
+* **Checkups** — Buku KIA 2024 and Bright Futures 2025 rows come back together;
+  there is no source filter (`include_weigh` only adds the 60 weighing rows).
+* **Guidance** — 12 cards drawn from WHO/UNICEF, AAP and IDAI sources, selected
+  by age alone; no source filter.
+* **Growth** — WHO Child Growth Standards tables embedded in the binary, not
+  Indonesia-specific.
+
+To use another country's schedule, add `ref_source` rows and reference rows in a
+new migration (e.g. `0010_…sql`; applied migrations are immutable). The seeded
+checkup and guidance rows still appear until a migration removes them, and
+existing tests pin the seeded counts and schema version. Steps and table
+requirements: [docs/REFERENCES.md](docs/REFERENCES.md#using-another-countrys-schedule).
 
 ---
 
@@ -132,7 +156,7 @@ for reads as well as writes.
 | `get_checkup_status` | Checkup windows, status, source line, next item, evidence |
 | `get_guidance` | Age-matched parent guidance cards with source lines |
 
-Milestones/checkups/guidance (schema 9, v1.4.3): the reference seed is CDC 2022
+Milestones/checkups/guidance (schema 9): the reference seed is CDC 2022
 (159 items), KPSP Permenkes 66/2014 (138 items; the 42- and 48-month forms print
 9 each), Bright Futures 2025 + Buku KIA 2024 (96 checkup rows) and 12 guidance
 cards in 5 topics. Status keys and labels are descriptive: `not_observed` is
@@ -325,9 +349,12 @@ scripts/                    backup.sh, restore.sh, gen_growthdata.py, smoke.py
 
 ## Deliberate non-goals
 
-Sleep tracking, vaccinations, medication, milestones, photo journal, dashboards,
-analytics, another LLM, Redis, vector stores, microservices, and any medical advice.
+Sleep tracking, medication, photo journal, dashboards, analytics, another LLM,
+Redis, vector stores, microservices, and any medical advice.
 The tracker records; the family and their paediatric team decide.
+Immunisation and milestone tracking are record-keeping against the cited
+reference rows — the tracker never decides whether a dose or milestone is due
+on medical grounds.
 
 ## License
 

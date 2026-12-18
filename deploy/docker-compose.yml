@@ -17,9 +17,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-      args:
-        VERSION: "1.4.3"
-    image: newborn-tracker:1.4.3
+    image: newborn-tracker:local
     container_name: newborn-tracker
     restart: unless-stopped
     env_file:
