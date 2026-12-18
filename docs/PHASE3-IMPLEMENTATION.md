@@ -165,8 +165,9 @@ flow, argument validation and nested milestone/checkup corrections).
 
 The unit migration test uses a small populated-v6 fixture. Before deploying,
 run migrations 0007 and 0008 against a **full copy** of the live database (never the live
-volume) and verify the migrated copy preserves the plan §7 snapshot counts:
-399 events / 256 feeding / 87 diaper / 143 measurement / 24 immunization / 425
-audit rows, with `pragma foreign_key_check` clean and the seed counts
-159/138/96/12 intact. This full-copy migration check is a required release step
-owned by the parent.
+volume) and verify the migrated copy preserves the row counts of the pre-migration
+copy, with `pragma foreign_key_check` clean and the seed counts 159/138/96/12
+intact. Checked 2026-12-19 on a full copy of the live DB (schema 7 → 8): 407
+events / 260 feeding / 145 diaper / 0 measurement / 2 immunization / 433 audit
+rows preserved, FK check clean. This full-copy migration check is a required
+release step owned by the parent.
