@@ -610,17 +610,28 @@ func TestRecordImmunizationAndStatus(t *testing.T) {
 	}
 	doses := status["doses"].([]any)
 	statusByKey := map[string]string{}
+	doseByKey := map[string]map[string]any{}
 	for _, raw := range doses {
 		d := raw.(map[string]any)
 		key := d["vaccine_code"].(string) + "#" + strings.TrimSuffix(strings.TrimSuffix(
 			jsonNumber(d["dose_no"]), ".0"), ".")
 		statusByKey[key] = d["status"].(string)
+		doseByKey[key] = d
 	}
 	if statusByKey["hepb#0"] != "given" {
 		t.Errorf("hepb#0 status = %q, want given", statusByKey["hepb#0"])
 	}
 	if statusByKey["bcg#1"] != "due" {
 		t.Errorf("bcg#1 status = %q, want due on 2026-12-18", statusByKey["bcg#1"])
+	}
+	if ai, ok := doseByKey["dpthbhibipv#1"]["applicable_if"].([]any); !ok || len(ai) != 1 || ai[0] != "hexavalent_available" {
+		t.Errorf("dpthbhibipv#1 applicable_if = %v, want [hexavalent_available]", doseByKey["dpthbhibipv#1"]["applicable_if"])
+	}
+	if ai, ok := doseByKey["dpthib#4"]["applicable_if"].([]any); !ok || len(ai) != 1 || ai[0] != "hexavalent_fallback" {
+		t.Errorf("dpthib#4 applicable_if = %v, want [hexavalent_fallback]", doseByKey["dpthib#4"]["applicable_if"])
+	}
+	if v, has := doseByKey["bcg#1"]["applicable_if"]; has {
+		t.Errorf("untagged bcg#1 emitted applicable_if = %v", v)
 	}
 	if status["next_due_date"] != "2026-12-18" {
 		t.Errorf("next_due_date = %v, want 2026-12-18", status["next_due_date"])
@@ -769,8 +780,10 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 		t.Errorf("default checkup rows = %d, want 21 (buku_kia_2024)", len(rows))
 	}
 	foundDone := false
+	chkByCode := map[string]map[string]any{}
 	for _, raw := range chkStatus["checkups"].([]any) {
 		row := raw.(map[string]any)
+		chkByCode[row["code"].(string)] = row
 		if row["source_set"] != "buku_kia_2024" {
 			t.Errorf("default checkup pack leaked source_set %v (%v)", row["source_set"], row["code"])
 		}
@@ -783,6 +796,12 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 	}
 	if !foundDone {
 		t.Fatal("kemenkes_kn1 not done after record")
+	}
+	if ai, ok := chkByCode["kemenkes_deworm_12m"]["applicable_if"].([]any); !ok || len(ai) != 1 || ai[0] != "district_prevalence" {
+		t.Errorf("kemenkes_deworm_12m applicable_if = %v, want [district_prevalence]", chkByCode["kemenkes_deworm_12m"]["applicable_if"])
+	}
+	if v, has := chkByCode["kemenkes_kn1"]["applicable_if"]; has {
+		t.Errorf("untagged kemenkes_kn1 emitted applicable_if = %v", v)
 	}
 
 	// pack=all includes Bright Futures rows and the tracker-convention windows.
@@ -864,8 +883,10 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 		t.Errorf("age_months = %v, want 1", g["age_months"])
 	}
 	sleepCards := 0
+	gCards := map[float64]map[string]any{}
 	for _, raw := range g["cards"].([]any) {
 		card := raw.(map[string]any)
+		gCards[card["id"].(float64)] = card
 		if card["topic"] == "sleep" {
 			sleepCards++
 		}
@@ -875,6 +896,37 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 	}
 	if sleepCards != 2 {
 		t.Errorf("sleep cards at 1 month = %d, want 2", sleepCards)
+	}
+	if ai, ok := gCards[11]["applicable_if"].([]any); !ok || len(ai) != 2 || ai[0] != "idai_only" || ai[1] != "prescriber_dependent" {
+		t.Errorf("card 11 applicable_if = %v, want [idai_only prescriber_dependent]", gCards[11]["applicable_if"])
+	}
+	if v, has := gCards[1]["applicable_if"]; has {
+		t.Errorf("untagged card 1 emitted applicable_if = %v", v)
+	}
+
+	// At 6 months the new IDAI iron card 13 appears alongside the AAP iron card.
+	g6 := dataOf(t, call(t, c, "get_guidance", map[string]any{
+		"as_of": "2027-05-18", "_identity": who,
+	}))
+	foundCard13 := false
+	for _, raw := range g6["cards"].([]any) {
+		card := raw.(map[string]any)
+		if card["id"].(float64) != 13 {
+			continue
+		}
+		foundCard13 = true
+		if card["topic"] != "iron" || card["source"].(map[string]any)["id"] != "S_IDAI_IRON" {
+			t.Errorf("card 13 topic/source = %v/%v", card["topic"], card["source"])
+		}
+		if ai, ok := card["applicable_if"].([]any); !ok || len(ai) != 2 || ai[0] != "idai_only" || ai[1] != "prescriber_dependent" {
+			t.Errorf("card 13 applicable_if = %v, want [idai_only prescriber_dependent]", card["applicable_if"])
+		}
+		if card["conflict_note"] == nil || card["conflict_note"] == "" {
+			t.Error("card 13 missing conflict_note")
+		}
+	}
+	if !foundCard13 {
+		t.Fatal("IDAI iron card 13 missing from get_guidance at 6 months")
 	}
 	gAll := dataOf(t, call(t, c, "get_guidance", map[string]any{
 		"as_of": "2026-12-18", "pack": "all", "_identity": who,

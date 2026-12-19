@@ -132,6 +132,17 @@
     "url": "https://www.cdc.gov/act-early/media/pdfs/2025/10/cdc-milestone-checklists-ltsae-english-508.pdf"
   },
   {
+    "id": "S_IDAI_IRON",
+    "issued": "2011 (page dated 22 Feb 2013)",
+    "license": "IDAI copyright; cited and paraphrased",
+    "notes": "Iron guidance card compiled from research/indonesia-guidelines.md section 8.5 (IDAI 2011, Rekomendasi IDAI — Suplementasi Besi untuk Anak, and IDAI 2017). The recommendation is professional-body guidance only; Kemenkes has no national routine infant iron programme. sha256 NULL — no fetched source file was hashed: compiled from the research report; no primary source file was fetched and hashed.",
+    "publisher": "Ikatan Dokter Anak Indonesia (IDAI)",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Rekomendasi IDAI — Suplementasi Besi untuk Anak",
+    "url": "https://www.idai.or.id/wp-content/uploads/2013/02/Rekomendasi-IDAI_Suplemen-Zat-Besi.pdf"
+  },
+  {
     "id": "S_IDAI_VITD",
     "issued": "2016 / 2017",
     "license": null,

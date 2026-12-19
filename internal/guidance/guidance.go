@@ -36,6 +36,8 @@ type Card struct {
 	ConflictNote   *string    `json:"conflict_note,omitempty"`
 	ConflictNoteID *string    `json:"conflict_note_id,omitempty"`
 	Source         SourceInfo `json:"source"`
+	// ApplicableIf is omitted when the card applies unconditionally.
+	ApplicableIf []string `json:"applicable_if,omitempty"`
 }
 
 // TopicGroup collects the matching cards for one topic.

@@ -46,10 +46,11 @@ The current reference state lives in `seed/*.json` (the source of truth);
 `seed/reference_seed.sql` is a generated snapshot and `seed/SHA256SUMS` pins the
 JSON files. Migrations are schema/delta migrations from schema 12 on
 (`0012_growth_source.sql` adds the WHO growth source, `0013_provenance_fields.sql`
-adds `source_locator` and backfills provenance); applied migrations are
-immutable. Edit the seed files, then run `go run ./scripts/seedgen`; the drift
-test compares a fresh database with them. See
-`docs/REFERENCES.md#updating-reference-data`.
+adds `source_locator` and backfills provenance, `0014_applicability_and_idai_iron.sql`
+adds the `applicable_if` tags, the `S_IDAI_IRON` source row and the IDAI iron
+card 13); applied migrations are immutable. Edit the seed files, then run
+`go run ./scripts/seedgen`; the drift test compares a fresh database with them.
+See `docs/REFERENCES.md#updating-reference-data`.
 
 * **Immunisation** — the active pack selects the schedule
   (`indonesia_default` → `kemenkes_2024_amended_2026`); `schedule_id` on
@@ -64,9 +65,14 @@ test compares a fresh database with them. See
   `pack=all` merges Buku KIA + Bright Futures. `include_weigh` adds the 60
   weighing rows. Each row's `window_mode` (`hours`, `months` or `tracker`)
   chooses its window rule; new rows must set it explicitly.
-* **Guidance** — the default pack's guidance member is `*`, so all 12 cards from
+* **Guidance** — the default pack's guidance member is `*`, so all 13 cards from
   WHO/UNICEF, AAP and IDAI are eligible by age; `source=<ref_source_id>` (or
-  `all`) narrows, and a pack can name specific sources.
+  `all`) narrows, and a pack can name specific sources. Card 13 is the IDAI
+  iron recommendation (ages 4–24 months, with the Kemenkes/IDAI conflict note).
+  Rows with a conditional source (hexavalent doses, district-prevalence
+  deworming, IDAI vitamin D/iron cards) carry an `applicable_if` tag array in
+  JSON and a parent-facing `(berlaku bila: …)` hint in the CLI; see
+  `docs/REFERENCES.md#applicability-tags-applicable_if`.
 * **Growth** — WHO Child Growth Standards tables embedded in the binary
   (`internal/growthdata/tables.json`, with per-workbook sha256 provenance and
   the `S_WHO_GROWTH` source row), not Indonesia-specific.
@@ -74,7 +80,7 @@ test compares a fresh database with them. See
 To use another country's schedule, add `ref_source` rows, reference rows and a
 `ref_pack` (with its `ref_pack_member` rows) to the seed files under `seed/`,
 regenerate with `go run ./scripts/seedgen`, and add a delta migration for
-existing databases (e.g. `0014_…sql`; applied migrations are immutable), then
+existing databases (e.g. `0015_…sql`; applied migrations are immutable), then
 set `NEWBORN_PACK` or pass `pack=<id>` per call. The seeded rows stay in the
 database and `pack=all` still returns them; existing tests pin the seeded counts
 and schema version. Steps, the pack tables and a worked example:
@@ -180,10 +186,11 @@ for reads as well as writes.
 | `get_due_timeline` | One date-ordered list across immunisation, checkups and milestone bands |
 | `get_guidance` | Age-matched parent guidance cards with source lines |
 
-Milestones/checkups/guidance (schema 13, reference packs + data-driven checkup windows): the reference seed is CDC 2022
+Milestones/checkups/guidance (schema 14, reference packs + data-driven checkup windows): the reference seed is CDC 2022
 (159 items), KPSP Permenkes 66/2014 (138 items; the 42- and 48-month forms print
-9 each), Bright Futures 2025 + Buku KIA 2024 (96 checkup rows) and 12 guidance
-cards in 5 topics. Status keys and labels are descriptive: `not_observed` is
+9 each), Bright Futures 2025 + Buku KIA 2024 (96 checkup rows) and 13 guidance
+cards in 5 topics (including the IDAI iron card 13 with its Kemenkes/IDAI
+conflict note and `idai_only,prescriber_dependent` tags). Status keys and labels are descriptive: `not_observed` is
 "belum terlihat — sampaikan saat kontrol berikutnya", a closed window with no
 record is `not_recorded` ("tidak ada catatan"), and `done` comes only from a
 recorded checkup event — immunisation/measurement events inside a window are
@@ -313,13 +320,13 @@ immunization      vaccine_code, dose_no, schedule_id, off_schedule, facility, ba
                   route, site, provider
 ref_source        guideline documents (title, publisher, issued, canonical url, retrieved_at, sha256, notes)
 ref_schedule_version  versioned schedule (Kemenkes default, IDAI comparison)
-ref_vaccine_dose  one row per (schedule, vaccine_code, dose_no) with age band + source_ref
+ref_vaccine_dose  one row per (schedule, vaccine_code, dose_no) with age band, source_ref, applicable_if
 ref_catchup_rule  official catch-up intervals and maximum ages + source_ref
 milestone         event detail: milestone_code, observed_by, achieved_at, note
 checkup           event detail: checkup_code, facility, note
 ref_milestone     CDC 2022 / KPSP items (code, age_months, domain, text_orig, text_id, source_ref, source_locator)
-ref_checkup       checkup schedule rows (source_set, kind, windows, what/why, source_ref, source_locator)
-ref_guidance      guidance cards (topic, age window, text_id/text_en, source_ref, source_locator, conflict_note)
+ref_checkup       checkup schedule rows (source_set, kind, windows, what/why, source_ref, source_locator, applicable_if)
+ref_guidance      guidance cards (topic, age window, text_id/text_en, source_ref, source_locator, conflict_note, applicable_if)
 ref_pack          reference pack (id, label, is_default)
 ref_pack_member   pack membership per domain (immunization schedule id, milestone/checkup source_set, guidance ref_source_id or '*')
 event_revisions   full before/after JSON per correction, with reason and author
@@ -343,8 +350,11 @@ Migrations are numbered SQL files embedded in the binary
 `schema_migrations`. The current reference seed lives in `seed/*.json` (with a
 generated `seed/reference_seed.sql` snapshot and `seed/SHA256SUMS` manifest);
 migrations are schema/delta migrations from schema 12 on: `0012_growth_source.sql`
-adds the WHO growth source row and `0013_provenance_fields.sql` adds and
-backfills `source_locator`, the canonical KPSP URL and the sha256-NULL clauses.
+adds the WHO growth source row, `0013_provenance_fields.sql` adds and
+backfills `source_locator`, the canonical KPSP URL and the sha256-NULL clauses,
+and `0014_applicability_and_idai_iron.sql` adds `applicable_if`, the
+`S_IDAI_IRON` source row and IDAI iron guidance card 13 and backfills the
+applicability tags.
 
 ---
 

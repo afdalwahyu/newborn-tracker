@@ -205,8 +205,8 @@ func TestReferenceSourceURLPolicy(t *testing.T) {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	if len(ids) != 17 {
-		t.Errorf("ref_source rows with valid urls = %d, want 17", len(ids))
+	if len(ids) != 18 {
+		t.Errorf("ref_source rows with valid urls = %d, want 18", len(ids))
 	}
 }
 
@@ -244,7 +244,7 @@ func TestReferenceSourceSHA256Policy(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if hashed != 2 || null != 15 {
-		t.Errorf("sha256 presence = %d hashed / %d NULL, want 2 / 15", hashed, null)
+	if hashed != 2 || null != 16 {
+		t.Errorf("sha256 presence = %d hashed / %d NULL, want 2 / 16", hashed, null)
 	}
 }

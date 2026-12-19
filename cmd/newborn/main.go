@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/afdalwahyu/newborn-tracker/internal/applicability"
 	"github.com/afdalwahyu/newborn-tracker/internal/backup"
 	"github.com/afdalwahyu/newborn-tracker/internal/checkup"
 	"github.com/afdalwahyu/newborn-tracker/internal/config"
@@ -807,6 +808,17 @@ func runGrowth(args []string) error {
 	return nil
 }
 
+// applicableSuffixID renders the parent-facing Indonesian condition hint for
+// CLI human output, e.g. " (berlaku bila: heksavalen tersedia)", or "" when
+// the row has no applicable_if tags.
+func applicableSuffixID(tokens []string) string {
+	hint := applicability.Hint(tokens, "id")
+	if hint == "" {
+		return ""
+	}
+	return " (" + hint + ")"
+}
+
 // ---------------------------------------------------------------------------
 // immunization
 // ---------------------------------------------------------------------------
@@ -856,7 +868,8 @@ func runImmunization(args []string) error {
 	if res.NextDueDate != "" {
 		names := make([]string, 0, len(res.NextDue))
 		for _, d := range res.NextDue {
-			names = append(names, fmt.Sprintf("%s dosis %d (%s)", d.VaccineCode, d.DoseNo, d.AgeLabel))
+			names = append(names, fmt.Sprintf("%s dosis %d (%s)%s",
+				d.VaccineCode, d.DoseNo, d.AgeLabel, applicableSuffixID(d.ApplicableIf)))
 		}
 		fmt.Printf("jatuh tempo berikutnya %s: %s\n", res.NextDueDate, strings.Join(names, ", "))
 	}
@@ -865,7 +878,9 @@ func runImmunization(args []string) error {
 	} else {
 		fmt.Println("terlambat / terlewat:")
 		for _, d := range res.Overdue {
-			line := fmt.Sprintf("  %s dosis %d — %s (jatuh tempo %s, rentang berakhir %s)", d.VaccineCode, d.DoseNo, d.Status, d.DueDate, d.WindowEnd)
+			line := fmt.Sprintf("  %s dosis %d — %s (jatuh tempo %s, rentang berakhir %s)",
+				d.VaccineCode, d.DoseNo, d.Status, d.DueDate, d.WindowEnd)
+			line += applicableSuffixID(d.ApplicableIf)
 			if d.CatchUp != nil {
 				line += fmt.Sprintf("; kejar dari %s", d.CatchUp.EarliestNextDate)
 			}
@@ -1031,7 +1046,7 @@ func runCheckups(args []string) error {
 	fmt.Printf("Kontrol per %s (lahir %s)\n", res.AsOf, res.BirthDate)
 	if res.Next != nil {
 		_, statusID := checkup.StatusText(res.Next.Status)
-		fmt.Printf("Berikutnya: %s — %s [%s]", res.Next.Code, res.Next.Title, statusID)
+		fmt.Printf("Berikutnya: %s — %s [%s]%s", res.Next.Code, res.Next.Title, statusID, applicableSuffixID(res.Next.ApplicableIf))
 		if res.Next.DueDate != "" {
 			fmt.Printf(" (tanggal %s)", res.Next.DueDate)
 		}
@@ -1061,6 +1076,7 @@ func runCheckups(args []string) error {
 		if c.WindowSource == "tracker_convention" {
 			line += " (konvensi pelacak)"
 		}
+		line += applicableSuffixID(c.ApplicableIf)
 		fmt.Println(line)
 		if c.Recorded != nil {
 			fmt.Printf("      tercatat %s", c.Recorded.OccurredAt[:10])
@@ -1215,7 +1231,7 @@ func runGuidance(args []string) error {
 	for _, t := range res.Topics {
 		fmt.Printf("%s:\n", guidanceTopicID(t.Topic))
 		for _, c := range t.Cards {
-			fmt.Printf("  - %s\n", c.TextID)
+			fmt.Printf("  - %s%s\n", c.TextID, applicableSuffixID(c.ApplicableIf))
 			fmt.Printf("    Sumber: %s", c.Source.Title)
 			if c.Source.URL != "" {
 				fmt.Printf(" (%s)", c.Source.URL)

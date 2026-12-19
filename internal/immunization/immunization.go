@@ -62,6 +62,9 @@ type Dose struct {
 	DoseText     string
 	SourceRef    string
 	Notes        *string
+	// ApplicableIf holds parsed condition tokens from ref_vaccine_dose.applicable_if
+	// (empty when the row applies unconditionally).
+	ApplicableIf []string
 }
 
 // CatchUpRule is one official catch-up row (ref_catchup_rule). Nil bounds mean
@@ -138,6 +141,8 @@ type DoseStatus struct {
 	Notes       *string    `json:"notes,omitempty"`
 	Given       *GivenInfo `json:"given,omitempty"`
 	CatchUp     *CatchUp   `json:"catch_up,omitempty"`
+	// ApplicableIf is omitted when the row applies unconditionally.
+	ApplicableIf []string `json:"applicable_if,omitempty"`
 }
 
 // StatusResult is the full schedule view for one child at one date.
@@ -262,18 +267,19 @@ func Compute(in Input) StatusResult {
 		}
 
 		ds := DoseStatus{
-			ID:          d.ID,
-			VaccineCode: d.VaccineCode,
-			DoseNo:      d.DoseNo,
-			AgeLabel:    d.AgeLabel,
-			DueDate:     due.Format("2006-01-02"),
-			WindowEnd:   windowEnd.Format("2006-01-02"),
-			Programme:   d.Programme,
-			Optional:    d.Optional,
-			Route:       d.Route,
-			DoseText:    d.DoseText,
-			SourceRef:   d.SourceRef,
-			Notes:       d.Notes,
+			ID:           d.ID,
+			VaccineCode:  d.VaccineCode,
+			DoseNo:       d.DoseNo,
+			AgeLabel:     d.AgeLabel,
+			DueDate:      due.Format("2006-01-02"),
+			WindowEnd:    windowEnd.Format("2006-01-02"),
+			Programme:    d.Programme,
+			Optional:     d.Optional,
+			Route:        d.Route,
+			DoseText:     d.DoseText,
+			SourceRef:    d.SourceRef,
+			Notes:        d.Notes,
+			ApplicableIf: d.ApplicableIf,
 		}
 
 		if g, ok := givenByDose[doseKey(d.VaccineCode, d.DoseNo)]; ok {

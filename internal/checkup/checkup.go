@@ -114,6 +114,9 @@ type Ref struct {
 	SourceRef     string
 	Notes         *string
 	Source        SourceInfo
+	// ApplicableIf holds parsed condition tokens from ref_checkup.applicable_if
+	// (empty when the row applies unconditionally).
+	ApplicableIf []string
 }
 
 // Record is one active recorded checkup event.
@@ -178,6 +181,8 @@ type Status struct {
 	Recorded      *RecordedInfo `json:"recorded,omitempty"`
 	Evidence      []Evidence    `json:"evidence"`
 	Notes         *string       `json:"notes,omitempty"`
+	// ApplicableIf is omitted when the row applies unconditionally.
+	ApplicableIf []string `json:"applicable_if,omitempty"`
 }
 
 // Result is the schedule view for one child at one date.
@@ -288,6 +293,7 @@ func Compute(in Input) Result {
 			Source:       r.Source,
 			Evidence:     []Evidence{},
 			Notes:        r.Notes,
+			ApplicableIf: r.ApplicableIf,
 		}
 		if !w.end.IsZero() {
 			recipient.WindowEnd = w.end.In(loc).Format("2006-01-02")

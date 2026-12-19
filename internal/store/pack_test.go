@@ -158,7 +158,7 @@ func TestReferencePackDefaultSelection(t *testing.T) {
 		t.Errorf("guidance pack=all cards = %d, default = %d; '*' should equal all", len(gAll.Cards), len(g.Cards))
 	}
 
-	// Across ages, the default '*' guidance member reaches all 12 seeded cards.
+	// Across ages, the default '*' guidance member reaches all 13 seeded cards.
 	seen := map[int]bool{}
 	for _, at := range []time.Time{
 		time.Date(2026, 11, 18, 12, 0, 0, 0, jakarta),
@@ -174,8 +174,8 @@ func TestReferencePackDefaultSelection(t *testing.T) {
 			seen[c.ID] = true
 		}
 	}
-	if len(seen) != 12 {
-		t.Errorf("default guidance pack reaches %d distinct cards across ages, want 12", len(seen))
+	if len(seen) != 13 {
+		t.Errorf("default guidance pack reaches %d distinct cards across ages, want 13", len(seen))
 	}
 }
 

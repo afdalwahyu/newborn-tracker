@@ -11,9 +11,11 @@ rows in primary-key order, every column present, explicit `null` for NULL).
 `seed/reference_seed.sql` is the generated canonical SQL snapshot and
 `seed/SHA256SUMS` pins the JSON files. Migrations under
 `internal/store/migrations/` stay immutable: `0001`–`0011` include the original
-seed, `0012` adds the `S_WHO_GROWTH` row, and `0013` adds the structured
-provenance fields (schema 13). From schema 12 on new reference changes go
-through the seed files plus an immutable delta/schema migration.
+seed, `0012` adds the `S_WHO_GROWTH` row, `0013` adds the structured
+provenance fields (schema 13) and `0014` adds the `applicable_if` tags plus the
+`S_IDAI_IRON` source row and IDAI iron guidance card 13 (schema 14). From schema
+12 on new reference changes go through the seed files plus an immutable
+delta/schema migration.
 
 ## Provenance reports
 
@@ -76,6 +78,46 @@ or per-workbook hashes recorded elsewhere). `S_CDC` and `S_KPSP` carry hashes.
 The provenance test enforces both the 64-hex shape and the clause on every NULL
 row.
 
+## Applicability tags (`applicable_if`)
+
+`ref_checkup.applicable_if`, `ref_vaccine_dose.applicable_if` and
+`ref_guidance.applicable_if` (schema 14) hold a comma-separated list of
+conditional tags for rows whose cited source states a condition. The column is
+`TEXT NOT NULL DEFAULT ''`; an empty string means the row applies
+unconditionally. Tags are lowercase tokens from this fixed vocabulary — new tags
+need a documentation update and a migration, never an ad-hoc token:
+
+| Token | Meaning | Rows tagged in the seed | Source basis |
+|---|---|---|---|
+| `hexavalent_available` | Row assumes hexavalent DPT-HB-Hib-IPV is available | `ref_vaccine_dose` `k-hexa-1`, `k-hexa-2`, `k-hexa-3` (Kemenkes `dpthbhibipv` doses 1–3) | `research/indonesia-guidelines.md` §1.4, §2.4 — KMK 1450/2026 hexavalent at 2-3-4 months; pilot from Oct 2025 in 9 provinces, national launch 3 Dec 2026 |
+| `hexavalent_fallback` | Row is the fallback where pentavalent is preferred and hexavalent may be used if pentavalent is unavailable | `ref_vaccine_dose` `k-dpthib-4` (Kemenkes `dpthib` dose 4 at 18 months) | Row notes: “Pentavalen DPT-HB-Hib diutamakan at 18 months; heksavalen DPT-HB-Hib-IPV may be used if pentavalent is unavailable.” (Kepmenkes 1098/2024 Annex 1.2 row 2 + 1450/2026; `research/indonesia-guidelines.md` §2.4, §4.4) |
+| `district_prevalence` | Application/frequency depends on district prevalence | `ref_checkup` `kemenkes_deworm_12m` | `research/indonesia-guidelines.md` §8.4, §10.11 — frequency once/twice yearly depends on district prevalence (≥50% twice, 20–<50% once); row notes and `what_id`/`what_en` say so |
+| `idai_only` | Professional-body recommendation, not a national programme | `ref_guidance` cards 11 and 12 (vitamin D), card 13 (IDAI iron) | `research/indonesia-guidelines.md` §8.6, §8.5 — no Kemenkes routine vitamin D or infant iron programme |
+| `prescriber_dependent` | Give/decide only as advised by a clinician (used with `idai_only`) | `ref_guidance` cards 11, 12 and 13 | `research/indonesia-guidelines.md` §8.5, §8.6, §10.6, §10.7 — conflict notes; IDAI 2017 itself says effectiveness needs assessment |
+| `risk_based` | Row applies only to risk-based use | none (reserved) | No seeded row restricts its whole applicability to risk-based use; risk assessments inside Bright Futures visit rows are visit content, not a row-level condition |
+
+The `S_IDAI_IRON` row (`Rekomendasi IDAI — Suplementasi Besi untuk Anak`, IDAI
+2011, page dated 22 Feb 2013, `research/indonesia-guidelines.md` §8.5 / S29)
+backs guidance card 13 (`topic = iron`, ages 4–24 months): LBW/preterm
+3 mg/kg/day from 1 month to 2 years, term infants 2 mg/kg/day from 4 months to
+2 years, children 2–5 years 1 mg/kg/day twice weekly for 3 months, max infant
+15 mg/day. Its `conflict_note`/`conflict_note_id` record the explicit
+Kemenkes/IDAI divergence (no national routine infant iron programme; TTD is for
+pregnant/postpartum women and adolescent girls; IDAI 2017 adds routine daily
+supplementation from 6 months as an IDAI recommendation whose effectiveness
+still needs assessment). The card carries `idai_only,prescriber_dependent` and
+is not a government mandate.
+
+**Surfacing.** Status outputs (`get_immunization_status`,
+`get_checkup_status`, `get_guidance` and their CLI commands) include
+`applicable_if` as a JSON array of tokens **only when non-empty** (omitted for
+unconditional rows). MCP results carry the field automatically because they
+serialise the same result structs. CLI human output never shows raw tokens; it
+appends the short Indonesian parent-facing hint from one mapping
+(`internal/applicability`), e.g. `(berlaku bila: heksavalen tersedia)` or
+`(berlaku bila: rekomendasi IDAI, bukan program nasional, sesuai anjuran tenaga
+kesehatan)`. The timeline tool does not carry applicability tags.
+
 ## Sources and reuse terms
 
 The code is MIT (see `LICENSE`). The reference **content** stays under its
@@ -87,7 +129,7 @@ publishers' terms; check them before redistributing or commercialising a fork.
 | CDC *Learn the Signs. Act Early.* (2022) | `ref_milestone` (`cdc2022`) | US federal government work |
 | AAP Bright Futures 2025, AAP policy statements | `ref_checkup` (`bright_futures_2025`), AAP guidance cards | AAP copyright; cited by URL/DOI, not reproduced in bulk |
 | Kemenkes RI regulations, Buku KIA 2024 | immunisation schedule, `ref_checkup` (`buku_kia_2024`), KPSP screening ages | Indonesian government publications; titles kept verbatim |
-| IDAI schedules and articles | IDAI comparison schedule, vitamin D and catch-up guidance | IDAI copyright; cited and paraphrased |
+| IDAI schedules and articles | IDAI comparison schedule, vitamin D, IDAI iron card 13 and catch-up guidance | IDAI copyright; cited and paraphrased |
 
 If in doubt about a reuse question, it is your call to verify — this table is a
 map of the sources, not legal advice.
@@ -131,7 +173,7 @@ and `--source` (`--schedule` for immunisation).
 
 Example: a household outside Indonesia that wants CDC 2022 milestones, Bright
 Futures 2025 checkups, AAP sleep guidance and the IDAI comparison immunisation
-schedule. Add a migration (for example `0014_us_pack.sql`; applied migrations are
+schedule. Add a migration (for example `0015_us_pack.sql`; applied migrations are
 immutable; the pack row also belongs in `seed/packs.json`), then set
 `NEWBORN_PACK=us_demo` or pass `pack=us_demo` per call:
 
@@ -152,7 +194,7 @@ rows first if that is what you follow. `guidance` accepts one or more
 `ref_source` ids, or `*` for every source. The pack does not delete Indonesian
 rows: `pack=all` still returns every seeded source. To make a pack the default
 without an environment variable, set `is_default = 1` on it and `0` on the old
-one. Verified 2026-12-19 against schema 13 (`go test ./...` in
+one. Verified 2026-12-19 against schema 14 (`go test ./...` in
 `golang:1.27-alpine` with zoneinfo mounted).
 
 ## Updating reference data
@@ -166,12 +208,14 @@ as a snake_case key, with explicit `null` for NULL, ordered by primary key.
    file, cite the source URL and retrieval date in its `source_ref`, set
    `source_locator` to the pinpoint inside the cited document (milestone rule:
    text after the first `", "`; checkup/guidance rule: research-report pointer
-   before the first `" ("` — see Source references and provenance), and update
-   the matching report in `research/` if the finding changed. Keep rows in
-   primary-key order and include every column, using `null` for an absent value.
-   In `ref_source.json`, set one canonical `url` (the copy read and hashed;
-   mirrors go in `notes`) and either a verified 64-hex `sha256` or a `notes`
-   clause `sha256 NULL — no fetched source file was hashed: <reason>`.
+   before the first `" ("` — see Source references and provenance). Set
+   `applicable_if` on every row (`""` when unconditional, otherwise
+   comma-separated tags from the fixed vocabulary above) and update the matching
+   report in `research/` if the finding changed. Keep rows in primary-key order
+   and include every column, using `null` for an absent value. In
+   `ref_source.json`, set one canonical `url` (the copy read and hashed; mirrors
+   go in `notes`) and either a verified 64-hex `sha256` or a `notes` clause
+   `sha256 NULL — no fetched source file was hashed: <reason>`.
 2. **Regenerate the snapshot.**
    `go run ./scripts/seedgen` rewrites `seed/reference_seed.sql` (canonical
    SQLite `INSERT`s in dependency order) and `seed/SHA256SUMS` (sorted
@@ -179,13 +223,15 @@ as a snake_case key, with explicit `null` for NULL, ordered by primary key.
    verifies both files match regeneration and exits non-zero on drift without
    writing.
 3. **Add an immutable migration for existing databases.** Applied migrations
-   are never edited. A new migration (`0014_…sql` onward) carries only the schema
+   are never edited. A new migration (`0015_…sql` onward) carries only the schema
    and/or delta rows needed to bring an already-migrated database to the new
    snapshot; reference changes are mirrored in the seed files. `0012_growth_source.sql`
-   (adds `S_WHO_GROWTH`) and `0013_provenance_fields.sql` (adds `source_locator`,
-   resets `S_KPSP.url`, appends the sha256-NULL clauses) are the two data-carrying
-   migrations that predate this workflow; the same rows/values are present in
-   `seed/*.json` and the drift test enforces that.
+   (adds `S_WHO_GROWTH`), `0013_provenance_fields.sql` (adds `source_locator`,
+   resets `S_KPSP.url`, appends the sha256-NULL clauses) and
+   `0014_applicability_and_idai_iron.sql` (adds `applicable_if`, inserts
+   `S_IDAI_IRON` and card 13, backfills the applicability tags) are the
+   data-carrying migrations that predate this workflow; the same rows/values are
+   present in `seed/*.json` and the drift test enforces that.
 4. **Run the tests.** `go test ./...` runs the drift test
    (`internal/store/seed_test.go`), which applies every migration to a fresh
    temporary database and compares every row and column of the nine reference
@@ -222,10 +268,10 @@ a pack; the seed stays in the database and `pack=all` still returns it.
 
 1. **Edit the seed files and add a migration.** Put the new rows in the matching
    `seed/*.json` files, run `go run ./scripts/seedgen`, and create
-   `internal/store/migrations/0014_<name>.sql` (the next free number) with the
+   `internal/store/migrations/0015_<name>.sql` (the next free number) with the
    delta rows for existing databases. Migration files are embedded
    (`//go:embed migrations/*.sql`) and applied in order, each in a transaction,
-   recorded in `schema_migrations`. Never edit `0001`–`0013` or any applied
+   recorded in `schema_migrations`. Never edit `0001`–`0014` or any applied
    migration; put every change in the new file.
 2. **Add sources first.** Insert `ref_source` rows (`id`, `title`, `publisher`,
    `issued`, `url`, `license`, `retrieved_at`, `sha256`, `notes`). Use one
@@ -269,7 +315,11 @@ a pack; the seed stays in the database and `pack=all` still returns it.
 6. **Guidance.** Add rows to `ref_guidance`. `get_guidance` filters by `source`
    (a `ref_source` id or `all`) and by pack; a pack's `guidance` member is a
    `ref_source_id` or `*` for every source. `text_id` (Indonesian), `source_ref`
-   and `source_locator` are required; `text_en` is optional.
+   and `source_locator` are required; `text_en` is optional. Set
+   `applicable_if` on every guidance, checkup and vaccine-dose row (`""` when
+   unconditional, otherwise tokens from the documented vocabulary); status
+   outputs surface non-empty values as `applicable_if` and the CLI prints the
+   parent-facing hint.
 7. **Add the pack.** Insert one `ref_pack` row and one `ref_pack_member` row per
    domain (`immunization`, `milestone`, `checkup`, `guidance`). A domain you omit
    is unfiltered for that pack. Set `NEWBORN_PACK=<id>` or pass `pack=<id>` per
@@ -282,8 +332,8 @@ a pack; the seed stays in the database and `pack=all` still returns it.
    cards have no such reference.
 9. **Tests.** Run `go test ./...` (or `make test`; CI runs `gofmt -l .`,
    `go vet ./...` and `go test ./...` on Go 1.27 with zoneinfo for
-   `Asia/Jakarta`). Existing tests pin schema version 13, `ref_pack` = 1,
-   `ref_pack_member` = 4, the seeded row counts (159/138/96/12), `ref_source` = 17,
+   `Asia/Jakarta`). Existing tests pin schema version 14, `ref_pack` = 1,
+   `ref_pack_member` = 4, the seeded row counts (159/138/96/13), `ref_source` = 18,
    the `sha256` policy (`S_CDC`/`S_KPSP` carry 64-hex hashes; every other source
    has NULL plus the explicit reason clause in `notes`) and the
    schedule/dose/catch-up counts; update those assertions or keep the same

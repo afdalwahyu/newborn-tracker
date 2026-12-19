@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afdalwahyu/newborn-tracker/internal/applicability"
 	"github.com/afdalwahyu/newborn-tracker/internal/domain"
 	"github.com/afdalwahyu/newborn-tracker/internal/immunization"
 )
@@ -268,7 +269,7 @@ func (s *Store) GetImmunizationStatus(ctx context.Context, scheduleID, pack stri
 func (s *Store) loadScheduleDoses(ctx context.Context, scheduleID string) ([]immunization.Dose, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, vaccine_code, dose_no, age_min_days, age_min_months, age_max_days, age_max_months,
-			age_label, programme, optional, route, dose_text, source_ref, notes
+			age_label, programme, optional, route, dose_text, source_ref, notes, applicable_if
 		 FROM ref_vaccine_dose WHERE schedule_id = ? ORDER BY vaccine_code, dose_no`, scheduleID)
 	if err != nil {
 		return nil, err
@@ -282,9 +283,10 @@ func (s *Store) loadScheduleDoses(ctx context.Context, scheduleID string) ([]imm
 			programme, optional                    int
 			route, doseText, sourceRef             sql.NullString
 			notes                                  sql.NullString
+			applicableIf                           string
 		)
 		if err := rows.Scan(&d.ID, &d.VaccineCode, &d.DoseNo, &minDays, &minMonths, &maxDays, &maxMonths,
-			&d.AgeLabel, &programme, &optional, &route, &doseText, &sourceRef, &notes); err != nil {
+			&d.AgeLabel, &programme, &optional, &route, &doseText, &sourceRef, &notes, &applicableIf); err != nil {
 			return nil, err
 		}
 		d.AgeMinDays = intPtr(minDays)
@@ -297,6 +299,7 @@ func (s *Store) loadScheduleDoses(ctx context.Context, scheduleID string) ([]imm
 		d.DoseText = doseText.String
 		d.SourceRef = sourceRef.String
 		d.Notes = strPtr(notes)
+		d.ApplicableIf = applicability.Parse(applicableIf)
 		out = append(out, d)
 	}
 	return out, rows.Err()

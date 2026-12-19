@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afdalwahyu/newborn-tracker/internal/applicability"
 	"github.com/afdalwahyu/newborn-tracker/internal/checkup"
 	"github.com/afdalwahyu/newborn-tracker/internal/domain"
 )
@@ -221,7 +222,8 @@ func (s *Store) loadRefCheckups(ctx context.Context, sourceSets []string) ([]che
 	q := `SELECT r.code, r.source_set, r.window_mode, r.close_at_months, r.kind, r.title, r.title_en, r.age_months,
 			r.age_min_months, r.age_max_months, r.age_min_hours, r.age_max_hours,
 			r.what_en, r.what_id, r.why_en, r.why_id, r.optional, r.sex_scope,
-			r.season_months, r.source_ref, r.notes, s.id, s.title, COALESCE(s.url, '')
+			r.season_months, r.source_ref, r.notes, r.applicable_if,
+			s.id, s.title, COALESCE(s.url, '')
 		 FROM ref_checkup r JOIN ref_source s ON s.id = r.ref_source_id`
 	var args []any
 	if len(sourceSets) > 0 {
@@ -241,10 +243,11 @@ func (s *Store) loadRefCheckups(ctx context.Context, sourceSets []string) ([]che
 			titleEn, whatEn, whatID, whyEn, whyID, sexScope, season, notes sql.NullString
 			ageMonths, ageMinM, ageMaxM, ageMinH, ageMaxH, closeAtMonths   sql.NullInt64
 			optional                                                       int
+			applicableIf                                                   string
 		)
 		if err := rows.Scan(&c.Code, &c.SourceSet, &c.WindowMode, &closeAtMonths, &c.Kind, &c.Title, &titleEn, &ageMonths,
 			&ageMinM, &ageMaxM, &ageMinH, &ageMaxH, &whatEn, &whatID, &whyEn, &whyID,
-			&optional, &sexScope, &season, &c.SourceRef, &notes,
+			&optional, &sexScope, &season, &c.SourceRef, &notes, &applicableIf,
 			&c.Source.ID, &c.Source.Title, &c.Source.URL); err != nil {
 			return nil, fmt.Errorf("scan ref_checkup: %w", err)
 		}
@@ -263,6 +266,7 @@ func (s *Store) loadRefCheckups(ctx context.Context, sourceSets []string) ([]che
 		c.SexScope = strPtr(sexScope)
 		c.SeasonMonths = strPtr(season)
 		c.Notes = strPtr(notes)
+		c.ApplicableIf = applicability.Parse(applicableIf)
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {

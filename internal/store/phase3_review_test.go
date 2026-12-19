@@ -200,9 +200,9 @@ func TestRecordMilestoneRejectsOccurredAtBeforeBirth(t *testing.T) {
 	}
 }
 
-// TestGuidanceLoaderConflictNoteIDForCards9To12 ensures the store loads
-// conflict_note_id for cards 9-12, NULL-safe for the other cards.
-func TestGuidanceLoaderConflictNoteIDForCards9To12(t *testing.T) {
+// TestGuidanceLoaderConflictNoteIDForCards9To13 ensures the store loads
+// conflict_note_id for cards 9-13, NULL-safe for the other cards.
+func TestGuidanceLoaderConflictNoteIDForCards9To13(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -210,8 +210,8 @@ func TestGuidanceLoaderConflictNoteIDForCards9To12(t *testing.T) {
 		asOf time.Time
 		ids  []int
 	}{
-		{name: "6 months loads iron and vitamin D cards 9 and 11", asOf: time.Date(2027, 5, 18, 12, 0, 0, 0, jakarta), ids: []int{9, 11}},
-		{name: "18 months loads iron and vitamin D cards 10 and 12", asOf: time.Date(2028, 5, 18, 12, 0, 0, 0, jakarta), ids: []int{10, 12}},
+		{name: "6 months loads iron and vitamin D cards 9, 11 and 13", asOf: time.Date(2027, 5, 18, 12, 0, 0, 0, jakarta), ids: []int{9, 11, 13}},
+		{name: "18 months loads iron and vitamin D cards 10, 12 and 13", asOf: time.Date(2028, 5, 18, 12, 0, 0, 0, jakarta), ids: []int{10, 12, 13}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res, err := st.GetGuidance(ctx, tc.asOf, "", "")
@@ -248,7 +248,7 @@ func TestGuidanceLoaderConflictNoteIDForCards9To12(t *testing.T) {
 				}
 			}
 			for id, got := range cards {
-				if id >= 9 && id <= 12 {
+				if id >= 9 && id <= 13 {
 					continue
 				}
 				if got.conflictID != nil {
