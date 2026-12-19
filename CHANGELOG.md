@@ -6,6 +6,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions describe the service binary, whose value lives in the root `VERSION`
 file (see [Releases](#releases)).
 
+## 1.5.0 - 2026-12-19
+
+Schema 14 (migrations 0010–0014). Reference data is now selected by a
+household reference pack and backed by hash-checked seed files.
+
+### Added
+
+- Reference packs: `ref_pack` / `ref_pack_member`, `NEWBORN_PACK`, and a
+  `pack` option on all status tools; `source` filters accept any seeded
+  `source_set` (immunisation schedule, milestones, checkups) or `ref_source`
+  (guidance). Omitted = active pack (default `indonesia_default`), `all` =
+  merged comparison view.
+- Unified due timeline: pure `internal/timeline`, `get_due_timeline` MCP
+  tool, and `newborn due`.
+- Seed data as JSON files under `seed/`, generator `scripts/seedgen`
+  (renders `seed/reference_seed.sql` + `SHA256SUMS`), drift tests comparing
+  seed files to a freshly migrated DB, and `internal/growthdata/tables.json`
+  with WHO workbook provenance and the `S_WHO_GROWTH` source row.
+- Stored provenance: `source_locator` on milestones, checkups and guidance;
+  canonical URL rule; explicit `sha256 NULL` reasons; provenance tests.
+- `applicable_if` condition tags on checkup, vaccine-dose and guidance rows,
+  surfaced in status outputs and the CLI; IDAI iron guidance card
+  (`S_IDAI_IRON`).
+- Thin `internal/service` layer and shared `internal/present` helpers; MCP
+  and CLI adapters only parse, call and format.
+
+### Changed
+
+- Checkup window behaviour (`hours` / `months` / `tracker`) and closing ages
+  (`close_at_months`) are declared per row in the reference data instead of
+  keyed on vendor or code names.
+- Default status output shows the active pack only; use `pack=all` (or
+  `--pack all`) for the previous merged view.
+
 ## 1.4.4 - 2026-12-19
 
 ### Added
