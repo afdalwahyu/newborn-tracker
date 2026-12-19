@@ -71,6 +71,8 @@ func main() {
 		err = runMilestones(os.Args[2:])
 	case "checkups":
 		err = runCheckups(os.Args[2:])
+	case "due":
+		err = runDue(os.Args[2:])
 	case "guidance":
 		err = runGuidance(os.Args[2:])
 	case "version", "--version", "-v":
@@ -108,6 +110,7 @@ commands:
   immunization [--json] [--schedule id] [--pack id|all] [--as-of YYYY-MM-DD]  immunization schedule status (default: active pack; Kemenkes default, IDAI comparison)
   milestones [--json] [--as-of YYYY-MM-DD] [--pack id|all] [--source source_set|all]  developmental milestone checklist status (default: active pack, Indonesia = kpsp)
   checkups [--json] [--as-of YYYY-MM-DD] [--include-weigh] [--pack id|all] [--source source_set|all]  checkup schedule status (default: active pack, Indonesia = buku_kia_2024)
+  due [--json] [--as-of YYYY-MM-DD] [--pack id|all] [--limit N]  one date-ordered due timeline across immunisation, checkups and milestones (default: active pack)
   guidance [--json] [--as-of YYYY-MM-DD] [--pack id|all] [--source ref_source_id|all]  age-matched guidance cards (default: active pack)
   version                   print version
 `)
@@ -1069,6 +1072,81 @@ func runCheckups(args []string) error {
 		if len(c.Evidence) > 0 {
 			fmt.Printf("      bukti komponen (tidak menyelesaikan kontrol): %d\n", len(c.Evidence))
 		}
+	}
+	fmt.Println("Catatan:")
+	for _, n := range res.NotesID {
+		fmt.Println("  " + n)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// due
+// ---------------------------------------------------------------------------
+
+func dueDomainID(domain string) string {
+	switch domain {
+	case "checkup":
+		return "Kontrol"
+	case "immunization":
+		return "Imunisasi"
+	case "milestone":
+		return "Milestone"
+	default:
+		return domain
+	}
+}
+
+func runDue(args []string) error {
+	fs := flag.NewFlagSet("due", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print the full timeline result as JSON")
+	asOfRaw := fs.String("as-of", "", "local date YYYY-MM-DD to evaluate the timeline at (default today)")
+	pack := fs.String("pack", "", `reference pack id, or "all" to merge every seeded source (default: active pack)`)
+	limit := fs.Int("limit", 0, "maximum entries to show (default 10)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := mustConfig()
+	if err != nil {
+		return err
+	}
+	st, err := openStore(cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	ctx := context.Background()
+	asOf, err := parseAsOf(*asOfRaw, cfg.Location)
+	if err != nil {
+		return err
+	}
+	res, err := st.GetDueTimeline(ctx, asOf, *pack, *limit)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		out, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(out))
+		return nil
+	}
+	fmt.Printf("Jadwal berikutnya per %s\n", res.AsOf)
+	if res.Next != nil {
+		fmt.Printf("Berikutnya: %s — %s [%s] (%s)\n", res.Next.Code, res.Next.Title, res.Next.StatusTextID, res.Next.DueDate)
+	} else {
+		fmt.Println("Berikutnya: belum ada jadwal")
+	}
+	for _, it := range res.Items {
+		line := fmt.Sprintf("  %s [%s] %s — %s (%s)", it.DueDate, dueDomainID(it.Domain), it.Title, it.StatusTextID, it.Code)
+		if it.PendingItems > 0 {
+			line += fmt.Sprintf(" — %d item", it.PendingItems)
+		}
+		if it.Source.Title != "" {
+			line += fmt.Sprintf(" — Sumber: %s", it.Source.Title)
+		}
+		fmt.Println(line)
 	}
 	fmt.Println("Catatan:")
 	for _, n := range res.NotesID {

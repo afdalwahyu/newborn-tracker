@@ -26,6 +26,7 @@ func TestSchemasAreValidJSON(t *testing.T) {
 		"get_milestone_status":    getMilestoneStatusSchema,
 		"record_checkup":          recordCheckupSchema,
 		"get_checkup_status":      getCheckupStatusSchema,
+		"get_due_timeline":        getDueTimelineSchema,
 		"get_guidance":            getGuidanceSchema,
 	}
 	for name, raw := range schemas {
@@ -67,6 +68,7 @@ func TestEverySchemaDeclaresIdentity(t *testing.T) {
 		"get_milestone_status":    getMilestoneStatusSchema,
 		"record_checkup":          recordCheckupSchema,
 		"get_checkup_status":      getCheckupStatusSchema,
+		"get_due_timeline":        getDueTimelineSchema,
 		"get_guidance":            getGuidanceSchema,
 	}
 	for name, raw := range schemas {

@@ -348,6 +348,25 @@ const getCheckupStatusSchema = `{
   "additionalProperties": false
 }`
 
+const getDueTimelineSchema = `{
+  "type": "object",
+  "properties": {
+    "as_of": {
+      "type": "string",
+      "description": "Local date YYYY-MM-DD to evaluate the timeline at (or RFC3339). Omit for today."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200,
+      "description": "Maximum entries to return (default 10). next is computed from the full sorted list, not from the truncated slice."
+    },
+    ` + packProperty + `,
+    ` + identitySchema + `
+  },
+  "additionalProperties": false
+}`
+
 const getGuidanceSchema = `{
   "type": "object",
   "properties": {
@@ -576,6 +595,13 @@ Use indicator weight (default), length, head or bmi. The child's sex must be rec
 - Window rules come from each row's window_mode: 'hours' rows get an inclusive hour-based source window from the birth instant (the seeded Buku KIA rows declare 'hours' and carry window_start_at/window_end_at); 'months' rows get a half-open month source window; 'tracker' rows carry window_source "tracker_convention": due at the nominal age (or age_min_hours when set) and open until the next scheduled item of the same source set and kind, or close_at_months when set. Bright Futures rows and derived screening rows are seeded as 'tracker' (bf_3_5d is due at birth+72h via age_min_hours; the last KPSP band has close_at_months=66; bf_5y has close_at_months=72). That split is the tracker's convention, not AAP's.
 - include_weigh (default false) includes the 60 monthly weighing rows and allows a weigh row to be selected as next. next is the earliest window_open/due/upcoming item, else the earliest not_recorded row.
 - source (optional) filters to one seeded source_set (buku_kia_2024, bright_futures_2025) or all; pack (optional) selects a reference pack. Omitted uses the active household pack (the seeded default indonesia_default returns buku_kia_2024 only); pack="all" merges every seeded source (Buku KIA + Bright Futures). Unknown pack or source values return invalid_argument listing the valid values.`
+
+	descDueTimeline = `Return one date-ordered due timeline across immunisation, checkups and milestone bands for the child at a local date, merging the schedules selected by the active reference pack (or the pack argument). next is the first due/overdue/window_open entry, else the first upcoming entry; it is computed from the full sorted list even when limit truncates items.
+
+- Every entry carries domain (immunization|checkup|milestone), code, title, due_date, status, descriptive status_text/status_text_id and its own source provenance (source id/title/url and source_ref). Milestone bands are one row per (source_set, age_months) with pending_items; overlapping items from one visit remain separate rows and are never merged into a single visit.
+- Recently closed checkup windows with no record (window_end within 14 days before as_of) are included and labelled not_recorded. done checkups, given/optional immunisation doses and weigh rows are excluded; immunisation not_yet_due maps to upcoming and missed maps to overdue.
+- pack (optional) selects a reference pack: omitted uses the active household pack, "all" merges every seeded source. Unknown pack returns invalid_argument listing the valid ids.
+- This is a descriptive merge of schedules from the cited sources, not advice and not a diagnosis.`
 
 	descGuidance = `Return the age-matched parent guidance cards (feeding, sleep, oral, iron, vitamin_d) for the child's completed calendar months at a local date. Several cards may match one topic (for example safe sleep has two). Each card carries the Indonesian text, source line with title and URL, and where professional and national-programme guidance differ, conflict_note (English) and conflict_note_id (Indonesian; prefer it in Indonesian replies).
 

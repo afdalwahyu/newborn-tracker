@@ -147,7 +147,29 @@ menilai asupan atau output, itu lebih tepat dibahas dengan bidan atau dokter ana
 
 ---
 
-## 7. When the LLM is unavailable
+## 7. Asking for what's next
+
+```
+Ayah:  besok atau minggu depan ada yang harus dilakukan?
+```
+`get_due_timeline { as_of: "2026-12-19", limit: 5 }`
+
+```json
+{"as_of": "2026-12-19",
+ "next": {"domain": "immunization", "code": "imm:hepb:0", "status": "overdue",
+          "due_date": "2026-11-18", "status_text_id": "dosis lewat jadwal"},
+ "items": [ ... ]}
+```
+
+```
+Asisten: Berikutnya: imunisasi hepb dosis 0 — dosis lewat jadwal (18 Nov).
+Ini jadwal gabungan imunisasi, kontrol, dan milestone untuk paket aktif, bukan
+saran medis atau diagnosis. Kegiatan dari satu kunjungan tetap tampil terpisah.
+```
+
+---
+
+## 8. When the LLM is unavailable
 
 Recording does not depend on the model. A structured message can be replayed by the
 gateway's retry path, and idempotency means the retried call returns the original

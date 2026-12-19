@@ -166,6 +166,7 @@ for reads as well as writes.
 | `get_milestone_status` | Milestone checklist: observed / not_observed / upcoming |
 | `record_checkup` | One checkup, screening, supplement or weigh item that happened |
 | `get_checkup_status` | Checkup windows, status, source line, next item, evidence |
+| `get_due_timeline` | One date-ordered list across immunisation, checkups and milestone bands |
 | `get_guidance` | Age-matched parent guidance cards with source lines |
 
 Milestones/checkups/guidance (schema 11, reference packs + data-driven checkup windows): the reference seed is CDC 2022
@@ -193,6 +194,7 @@ claims in the tracker's own labels and notes, while official source terms (KPSP
 CLI: `newborn milestones [--json]
 [--as-of] [--pack id|all] [--source source_set|all]`, `newborn checkups [--json]
 [--as-of] [--include-weigh] [--pack id|all] [--source source_set|all]`, `newborn
+due [--json] [--as-of] [--pack id|all] [--limit N]`, `newborn
 guidance [--json] [--as-of] [--pack id|all] [--source ref_source_id|all]`; the
 default is the active pack (`NEWBORN_PACK`, else `indonesia_default`). CLI human output is
 Indonesian and prints the Indonesian translations the payload already carries
@@ -203,6 +205,22 @@ Migration `0009_phase3_conflict_note_text.sql` rewrites the Indonesian
 `conflict_note_id` text on cards 9–12 in parent-facing wording with no internal
 report paths (`0008` introduced the column; `0009` replaced its text).
 Details: `docs/PHASE3-IMPLEMENTATION.md`.
+
+`get_due_timeline` merges the three schedules into one date-ordered list for one
+evaluation date: immunisation doses come from the active schedule, checkups from
+the pack's checkup source sets, and milestones are folded to one row per
+`(source_set, age_months)` band carrying `pending_items`. Every entry keeps its
+own source line and `source_ref`; overlapping items from one visit remain
+separate rows and are never merged into a single visit. `next` is the first
+`due`/`overdue`/`window_open` entry, else the first `upcoming` entry, computed
+from the full sorted list even when `limit` truncates `items` (default 10).
+Done checkups, given/optional doses and weigh rows are excluded; recently closed
+`not_recorded` checkup windows (within 14 days before `as_of`) are included and
+labelled. It respects the active pack (`NEWBORN_PACK`) and the `pack` argument:
+`pack=<id>` selects one pack and `pack=all` merges every seeded source, so
+`bright_futures_2025` checkup rows appear on top of `buku_kia_2024` only under
+`pack=all` (or a pack that names it). This is a descriptive merge of schedules
+from the cited sources, not advice and not a diagnosis.
 
 ### Immunisation semantics
 

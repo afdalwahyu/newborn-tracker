@@ -495,6 +495,34 @@ func (s *Server) handleGuidance(ctx context.Context, c *caller, req mcp.CallTool
 }
 
 // ---------------------------------------------------------------------------
+// get_due_timeline
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleDueTimeline(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
+	var args struct {
+		AsOf  *string `json:"as_of"`
+		Limit *int    `json:"limit"`
+		Pack  *string `json:"pack"`
+	}
+	if te := decodeArgs(req, &args); te != nil {
+		return nil, te
+	}
+	asOf, te := parseAsOfArg(derefString(args.AsOf), s.store.Location(), c.now)
+	if te != nil {
+		return nil, te
+	}
+	limit := 0
+	if args.Limit != nil {
+		limit = *args.Limit
+	}
+	res, err := s.store.GetDueTimeline(ctx, asOf, derefString(args.Pack), limit)
+	if err != nil {
+		return nil, toToolError(err)
+	}
+	return res, nil
+}
+
+// ---------------------------------------------------------------------------
 // get_daily_summary
 // ---------------------------------------------------------------------------
 

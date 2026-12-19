@@ -201,7 +201,7 @@ func TestToolsAreListedWithDescriptions(t *testing.T) {
 	want := []string{"record_feeding", "record_diaper", "record_measurement", "record_immunization",
 		"record_milestone", "record_checkup", "get_daily_summary", "query_events", "correct_event",
 		"get_baby_profile", "assess_growth", "get_growth_chart", "get_immunization_status",
-		"get_milestone_status", "get_checkup_status", "get_guidance"}
+		"get_milestone_status", "get_checkup_status", "get_due_timeline", "get_guidance"}
 	got := map[string]bool{}
 	for _, tool := range list.Tools {
 		got[tool.Name] = true
@@ -1090,6 +1090,175 @@ func TestGrowthChartRefusesWithoutSex(t *testing.T) {
 	}
 	if reason, _ := chart["reason"].(string); reason == "" {
 		t.Error("no reason given for unavailable chart")
+	}
+}
+
+// get_due_timeline merges the three schedules into one date-ordered list for
+// the active pack, with source provenance, limit handling, pack selection and
+// milestone band folding.
+func TestDueTimelineTool(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	who := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-DUE1")
+
+	res := dataOf(t, call(t, c, "get_due_timeline", map[string]any{
+		"as_of": "2026-12-19", "limit": 50, "_identity": who,
+	}))
+	items := res["items"].([]any)
+	if len(items) == 0 {
+		t.Fatal("default timeline returned no items")
+	}
+	domains := map[string]bool{}
+	prevDue := ""
+	hasCheckup := false
+	for _, raw := range items {
+		it := raw.(map[string]any)
+		domain, _ := it["domain"].(string)
+		domains[domain] = true
+		due, _ := it["due_date"].(string)
+		if len(due) != 10 {
+			t.Errorf("item %v due_date = %q, want YYYY-MM-DD", it["code"], due)
+		}
+		if prevDue != "" && due < prevDue {
+			t.Errorf("timeline not sorted by due_date: %q after %q", due, prevDue)
+		}
+		prevDue = due
+		if it["code"] == "" || it["title"] == "" || it["status"] == "" ||
+			it["status_text"] == "" || it["status_text_id"] == "" {
+			t.Errorf("item missing descriptive fields: %#v", it)
+		}
+		src, ok := it["source"].(map[string]any)
+		if !ok || src["id"] == "" || src["title"] == "" {
+			t.Errorf("item %v missing source provenance: %#v", it["code"], it["source"])
+		}
+		if it["source_ref"] == "" {
+			t.Errorf("item %v missing source_ref", it["code"])
+		}
+		if domain == "checkup" {
+			hasCheckup = true
+			code := it["code"].(string)
+			if strings.HasPrefix(code, "bf_") || src["id"] == "S_BF2025" {
+				t.Errorf("default pack timeline leaked Bright Futures checkup %s (%v)", code, src["id"])
+			}
+			if src["id"] != "S_KIA2024" && src["id"] != "S_KPSP" {
+				t.Errorf("default pack checkup %s source = %v, want S_KIA2024 or the KPSP screening row S_KPSP", code, src["id"])
+			}
+		}
+	}
+	if len(domains) < 2 {
+		t.Errorf("default timeline domains = %v, want at least two (checkup + immunization)", domains)
+	}
+	if !hasCheckup {
+		t.Error("default timeline has no checkup rows")
+	}
+	next, ok := res["next"].(map[string]any)
+	if !ok {
+		t.Fatalf("timeline missing next: %#v", res)
+	}
+	switch next["status"] {
+	case "due", "overdue", "window_open", "upcoming":
+	default:
+		t.Errorf("next status = %v, want due/overdue/window_open/upcoming", next["status"])
+	}
+	if res["as_of"] != "2026-12-19" {
+		t.Errorf("as_of = %v, want 2026-12-19", res["as_of"])
+	}
+	if len(res["notes"].([]any)) == 0 || len(res["notes_id"].([]any)) != len(res["notes"].([]any)) {
+		t.Errorf("notes/notes_id missing or mismatched: %v / %v", res["notes"], res["notes_id"])
+	}
+
+	// A recently closed checkup window with no record is included and labelled;
+	// the same row drops out once its window end is older than the 14-day window.
+	for _, raw := range items {
+		if code, _ := raw.(map[string]any)["code"].(string); code == "kemenkes_kn1" {
+			t.Error("stale not_recorded kemenkes_kn1 (window ended 2026-11-20) is still on the 2026-12-19 timeline")
+		}
+	}
+	recent := dataOf(t, call(t, c, "get_due_timeline", map[string]any{
+		"as_of": "2026-11-25", "limit": 100, "_identity": who,
+	}))
+	foundRecent := false
+	for _, raw := range recent["items"].([]any) {
+		it := raw.(map[string]any)
+		if it["code"] == "kemenkes_kn1" {
+			foundRecent = it["status"] == "not_recorded" && it["status_text_id"] != ""
+		}
+	}
+	if !foundRecent {
+		t.Error("recently closed kemenkes_kn1 was not included as not_recorded on 2026-11-25")
+	}
+
+	// limit truncates items but Next stays the same, computed from the full list.
+	limited := dataOf(t, call(t, c, "get_due_timeline", map[string]any{
+		"as_of": "2026-12-19", "limit": 2, "_identity": who,
+	}))
+	if got := len(limited["items"].([]any)); got != 2 {
+		t.Errorf("limit=2 items = %d", got)
+	}
+	limNext, ok := limited["next"].(map[string]any)
+	if !ok || limNext["code"] != next["code"] {
+		t.Errorf("next with limit=2 = %v, want same as full-list next %v", limited["next"], next["code"])
+	}
+
+	// pack=all merges Bright Futures checkup rows on top of Buku KIA.
+	all := dataOf(t, call(t, c, "get_due_timeline", map[string]any{
+		"as_of": "2026-12-19", "pack": "all", "limit": 200, "_identity": who,
+	}))
+	foundBF := false
+	for _, raw := range all["items"].([]any) {
+		it := raw.(map[string]any)
+		if it["domain"] != "checkup" {
+			continue
+		}
+		code, _ := it["code"].(string)
+		src, _ := it["source"].(map[string]any)
+		if strings.HasPrefix(code, "bf_") && src["id"] == "S_BF2025" {
+			foundBF = true
+		}
+	}
+	if !foundBF {
+		t.Error("pack=all timeline did not include a Bright Futures (bf_*) checkup row")
+	}
+
+	// At 3 months the KPSP 3-month band is one milestone row with pending_items
+	// and S_KPSP provenance (never one row per item).
+	ms := dataOf(t, call(t, c, "get_due_timeline", map[string]any{
+		"as_of": "2027-02-18", "limit": 100, "_identity": who,
+	}))
+	foundBand := false
+	for _, raw := range ms["items"].([]any) {
+		it := raw.(map[string]any)
+		if it["domain"] == "milestone" {
+			if it["code"] != "kpsp:03m" {
+				t.Errorf("unexpected milestone band row %v at 3 months", it["code"])
+				continue
+			}
+			foundBand = true
+			if it["status"] != "due" {
+				t.Errorf("kpsp:03m status = %v, want due", it["status"])
+			}
+			if pending, _ := it["pending_items"].(float64); pending < 1 {
+				t.Errorf("kpsp:03m pending_items = %v, want >= 1", it["pending_items"])
+			}
+			src, _ := it["source"].(map[string]any)
+			if src["id"] != "S_KPSP" {
+				t.Errorf("kpsp:03m source = %v, want S_KPSP", src["id"])
+			}
+		}
+	}
+	if !foundBand {
+		t.Error("3-month timeline has no kpsp:03m band row")
+	}
+
+	// Unknown pack is invalid_argument/pack listing the valid ids.
+	e := errorOf(t, call(t, c, "get_due_timeline", map[string]any{
+		"as_of": "2026-12-19", "pack": "does_not_exist", "_identity": who,
+	}))
+	if e["code"] != "invalid_argument" || e["field"] != "pack" {
+		t.Errorf("unknown pack = %#v, want invalid_argument/pack", e)
+	}
+	if msg, _ := e["message"].(string); !strings.Contains(msg, "does_not_exist") || !strings.Contains(msg, "indonesia_default") {
+		t.Errorf("unknown pack message = %q, want requested pack and valid ids", msg)
 	}
 }
 

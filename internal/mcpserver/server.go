@@ -43,7 +43,7 @@ type Options struct {
 	Logf   func(format string, args ...any)
 }
 
-// New builds the MCP server with all sixteen tools registered.
+// New builds the MCP server with all seventeen tools registered.
 func New(opt Options) *Server {
 	if opt.Now == nil {
 		opt.Now = time.Now
@@ -64,7 +64,7 @@ func New(opt Options) *Server {
 				"get_daily_summary and query_events to read records back, correct_event to amend a record with an audit trail, get_baby_profile for "+
 				"profile facts, assess_growth/get_growth_chart for WHO growth position, get_immunization_status for the "+
 				"immunisation schedule, get_milestone_status for the developmental milestone "+
-				"checklist, get_checkup_status for the visit/checkup schedule, and get_guidance for age-matched parent guidance cards. "+
+				"checklist, get_checkup_status for the visit/checkup schedule, get_due_timeline for one date-ordered list across immunisation, checkups and milestone bands, and get_guidance for age-matched parent guidance cards. "+
 				"Every status tool takes an optional pack argument: omit it for the active household reference pack, name a pack id to select another pack, or pass pack=\"all\" to merge every seeded source. "+
 				"Status keys are descriptive and the notes quote the non-diagnostic guidance, while official source terms are kept verbatim: not_observed means 'belum terlihat — sampaikan saat kontrol berikutnya', and a closed "+
 				"window with no record is not_recorded, never done and never silently overdue. Never invent clinical thresholds or judge feeding adequacy: "+
@@ -86,6 +86,7 @@ func New(opt Options) *Server {
 	s.mcp.AddTool(s.tool("get_milestone_status", descMilestoneStatus, getMilestoneStatusSchema), s.handler("get_milestone_status", s.handleMilestoneStatus))
 	s.mcp.AddTool(s.tool("record_checkup", descRecordCheckup, recordCheckupSchema), s.handler("record_checkup", s.handleRecordCheckup))
 	s.mcp.AddTool(s.tool("get_checkup_status", descCheckupStatus, getCheckupStatusSchema), s.handler("get_checkup_status", s.handleCheckupStatus))
+	s.mcp.AddTool(s.tool("get_due_timeline", descDueTimeline, getDueTimelineSchema), s.handler("get_due_timeline", s.handleDueTimeline))
 	s.mcp.AddTool(s.tool("get_guidance", descGuidance, getGuidanceSchema), s.handler("get_guidance", s.handleGuidance))
 
 	return s
