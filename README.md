@@ -42,6 +42,13 @@ checkups, guidance from every seeded source). Every status tool also takes
 (or `schedule_id`) narrows one domain and wins over `pack`. Unknown values return
 `invalid_argument` listing the valid values.
 
+The current reference state lives in `seed/*.json` (the source of truth);
+`seed/reference_seed.sql` is a generated snapshot and `seed/SHA256SUMS` pins the
+JSON files. Migrations are schema-only from schema 12 on (`0012_growth_source.sql`
+is the last data-only row, adding the WHO growth source). Edit the seed files,
+then run `go run ./scripts/seedgen`; the drift test compares a fresh database
+with them. See `docs/REFERENCES.md#updating-reference-data`.
+
 * **Immunisation** — the active pack selects the schedule
   (`indonesia_default` → `kemenkes_2024_amended_2026`); `schedule_id` on
   `get_immunization_status` or `--schedule` on the CLI picks `idai_2027` or any
@@ -58,15 +65,17 @@ checkups, guidance from every seeded source). Every status tool also takes
 * **Guidance** — the default pack's guidance member is `*`, so all 12 cards from
   WHO/UNICEF, AAP and IDAI are eligible by age; `source=<ref_source_id>` (or
   `all`) narrows, and a pack can name specific sources.
-* **Growth** — WHO Child Growth Standards tables embedded in the binary, not
-  Indonesia-specific.
+* **Growth** — WHO Child Growth Standards tables embedded in the binary
+  (`internal/growthdata/tables.json`, with per-workbook sha256 provenance and
+  the `S_WHO_GROWTH` source row), not Indonesia-specific.
 
 To use another country's schedule, add `ref_source` rows, reference rows and a
-`ref_pack` (with its `ref_pack_member` rows) in a new migration (e.g.
-`0012_…sql`; applied migrations are immutable), then set `NEWBORN_PACK` or pass
-`pack=<id>` per call. The seeded rows stay in the database and `pack=all` still
-returns them; existing tests pin the seeded counts and schema version. Steps,
-the pack tables and a worked example:
+`ref_pack` (with its `ref_pack_member` rows) to the seed files under `seed/`,
+regenerate with `go run ./scripts/seedgen`, and add a delta migration for
+existing databases (e.g. `0013_…sql`; applied migrations are immutable), then
+set `NEWBORN_PACK` or pass `pack=<id>` per call. The seeded rows stay in the
+database and `pack=all` still returns them; existing tests pin the seeded counts
+and schema version. Steps, the pack tables and a worked example:
 [docs/REFERENCES.md](docs/REFERENCES.md#reference-packs).
 
 ---
@@ -169,7 +178,7 @@ for reads as well as writes.
 | `get_due_timeline` | One date-ordered list across immunisation, checkups and milestone bands |
 | `get_guidance` | Age-matched parent guidance cards with source lines |
 
-Milestones/checkups/guidance (schema 11, reference packs + data-driven checkup windows): the reference seed is CDC 2022
+Milestones/checkups/guidance (schema 12, reference packs + data-driven checkup windows): the reference seed is CDC 2022
 (159 items), KPSP Permenkes 66/2014 (138 items; the 42- and 48-month forms print
 9 each), Bright Futures 2025 + Buku KIA 2024 (96 checkup rows) and 12 guidance
 cards in 5 topics. Status keys and labels are descriptive: `not_observed` is
@@ -329,7 +338,10 @@ Rules that the schema enforces rather than documents:
 
 Migrations are numbered SQL files embedded in the binary
 (`internal/store/migrations/`), applied in transactions and recorded in
-`schema_migrations`.
+`schema_migrations`. The current reference seed lives in `seed/*.json` (with a
+generated `seed/reference_seed.sql` snapshot and `seed/SHA256SUMS` manifest);
+migrations are schema-only from schema 12 on, with `0012_growth_source.sql` the
+one data-only row that predates the seed files.
 
 ---
 
@@ -389,7 +401,8 @@ deploy/                     Dockerfile, docker-compose.yml, .env.example
 integrations/               example host configs and adapters (generic, Claude, ChatGPT/Codex, Hermes)
 docs/                       INTEGRATIONS.md, BACKUP.md, EXAMPLES.md, REFERENCES.md
 research/                   source provenance reports behind the seeded reference data
-scripts/                    backup.sh, restore.sh, gen_growthdata.py, smoke.py
+seed/                       reference seed JSON (source of truth) + generated reference_seed.sql, SHA256SUMS
+scripts/                    backup.sh, restore.sh, gen_growthdata.py, seedgen/, smoke.py
 ```
 
 ## Deliberate non-goals

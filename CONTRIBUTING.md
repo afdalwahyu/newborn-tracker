@@ -60,21 +60,31 @@ applied in transactions and recorded in `schema_migrations`. Do not edit,
 renumber or delete a migration that has been applied — existing installations
 have already run it.
 
-Schema or reference-data fixes go in a new numbered migration (for example
-`0010_….sql`) and need a test. The suite checks reference source traceability
-and reference row counts (see `docs/REFERENCES.md`); keep both passing. Rows are
-never deleted: a correction writes a new revision and audit record, and a void
-sets `status='void'` (see the README's data model).
+Schema fixes go in a new numbered migration (for example `0013_….sql`) and need
+a test. From schema 12 on migrations are schema-only plus the delta rows needed
+to move an existing database to the new seed snapshot; `0012_growth_source.sql`
+is the one data-only migration that predates the `seed/` workflow. The suite
+checks reference source traceability, reference row counts and that a fresh
+database matches `seed/*.json` (see `docs/REFERENCES.md`); keep all of them
+passing. Rows are never deleted: a correction writes a new revision and audit
+record, and a void sets `status='void'` (see the README's data model).
 
 ### Corrections to reference data
 
-The migrations are the authoritative seed; the seed JSON working files are not
-shipped. A correction must:
+`seed/*.json` is the authoritative seed; `seed/reference_seed.sql` and
+`seed/SHA256SUMS` are generated from it. A correction must:
 
 1. Cite the source URL and retrieval date in the row's `source_ref`.
 2. Update the matching report under `research/` if the finding changed.
 3. Update `docs/REFERENCES.md` when sources, dates or reuse terms change.
-4. Add a new migration and a test; never edit an applied one.
+4. Edit the matching file under `seed/` (every column present, explicit `null`
+   for NULL, rows in primary-key order), then run `go run ./scripts/seedgen` to
+   regenerate `seed/reference_seed.sql` and `seed/SHA256SUMS`. Do not hand-edit
+   the generated files; `go run ./scripts/seedgen -check` verifies them.
+5. Add a new immutable migration for the schema change and/or delta rows an
+   existing database needs; never edit an applied one.
+6. Run `go test ./...`; the drift test fails if the migrated database and the
+   seed files disagree in either direction.
 
 Include the country/authority and the currently published wording. Reference
 text stays verbatim in the source's own language (`text_orig`); tracker-authored

@@ -42,7 +42,7 @@ func TestSeedPhase3ReferenceData(t *testing.T) {
 		{`SELECT COUNT(*) FROM ref_checkup WHERE code LIKE 'kemenkes_kpsp_%' AND ref_source_id <> 'S_KPSP'`, 0},
 		{`SELECT COUNT(*) FROM ref_guidance`, 12},
 		{`SELECT COUNT(DISTINCT topic) FROM ref_guidance`, 5},
-		{`SELECT COUNT(*) FROM ref_source`, 16},
+		{`SELECT COUNT(*) FROM ref_source`, 17},
 		{`SELECT COUNT(*) FROM ref_milestone WHERE TRIM(source_ref) = ''`, 0},
 		{`SELECT COUNT(*) FROM ref_checkup WHERE TRIM(source_ref) = ''`, 0},
 		{`SELECT COUNT(*) FROM ref_guidance WHERE TRIM(source_ref) = ''`, 0},
@@ -50,7 +50,7 @@ func TestSeedPhase3ReferenceData(t *testing.T) {
 		{`SELECT COUNT(*) FROM ref_checkup r LEFT JOIN ref_source s ON s.id = r.ref_source_id WHERE s.id IS NULL`, 0},
 		{`SELECT COUNT(*) FROM ref_guidance g LEFT JOIN ref_source s ON s.id = g.ref_source_id WHERE s.id IS NULL`, 0},
 		{`SELECT COUNT(*) FROM ref_source WHERE id <> 'S_CDC' AND id <> 'S_KPSP' AND sha256 IS NOT NULL`, 0},
-		{`SELECT COUNT(*) FROM ref_source WHERE id IN ('S_CDC','S_KPSP','S_BF2025','S_KIA2024','S_WHO_IYCF','S_AAP_SLEEP','S_AAP_ORAL','S_AAP_BF','S_IDAI_VITD') AND (TRIM(title) = '' OR TRIM(url) = '' OR TRIM(retrieved_at) = '')`, 0},
+		{`SELECT COUNT(*) FROM ref_source WHERE id IN ('S_CDC','S_KPSP','S_BF2025','S_KIA2024','S_WHO_IYCF','S_AAP_SLEEP','S_AAP_ORAL','S_AAP_BF','S_IDAI_VITD','S_WHO_GROWTH') AND (TRIM(title) = '' OR TRIM(url) = '' OR TRIM(retrieved_at) = '')`, 0},
 	} {
 		if got := countRows(t, db, tc.query); got != tc.want {
 			t.Errorf("%s = %d, want %d", tc.query, got, tc.want)

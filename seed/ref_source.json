@@ -1,0 +1,189 @@
+[
+  {
+    "id": "S1",
+    "issued": "2026-11-30",
+    "license": null,
+    "notes": "Published 30 Nov 2026; announced at the 3rd Childhood Immunization Update (CIU) 2026, Surabaya.",
+    "publisher": "IDAI",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Jadwal Imunisasi Anak IDAI 2027 (page)",
+    "url": "https://www.idai.or.id/artikel/klinik/imunisasi/jadwal-imunisasi-anak-idai-2027"
+  },
+  {
+    "id": "S16",
+    "issued": "2015-05-30",
+    "license": null,
+    "notes": "Continue, do not restart (DPT and polio example). Pre-dates current schedules; the principle is used, the ages are not.",
+    "publisher": "IDAI",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Melengkapi/Mengejar Imunisasi (Bagian II)",
+    "url": "https://www.idai.or.id/artikel/klinik/imunisasi/melengkapi-mengejar-imunisasi-bagian-ii"
+  },
+  {
+    "id": "S17",
+    "issued": "2015-05-30",
+    "license": null,
+    "notes": "A missed or late dose is not an obstacle to continuing the series.",
+    "publisher": "IDAI",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Melengkapi/Mengejar Imunisasi (Bagian I)",
+    "url": "https://www.idai.or.id/artikel/klinik/imunisasi/melengkapi-mengejar-imunisasi-bagian-i"
+  },
+  {
+    "id": "S2",
+    "issued": "2026-11",
+    "license": null,
+    "notes": "Official PDF jadwal-imunisasi-2027-final.pdf; chart rows read from the PDF grid.",
+    "publisher": "IDAI",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Jadwal Imunisasi Anak Usia 0–18 Tahun, Rekomendasi IDAI Tahun 2027 (PDF)",
+    "url": "https://www.idai.or.id/wp-content/uploads/2026/jadwal-imunisasi-2027-final.pdf"
+  },
+  {
+    "id": "S5",
+    "issued": "signed 2017-02-06; promulgated 2017-04-11",
+    "license": null,
+    "notes": "Operational regulation; Art. 4(2) defers to the Pedoman schedule in its Annex.",
+    "publisher": "Kemenkes RI",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Permenkes No. 12 Tahun 2017 tentang Penyelenggaraan Imunisasi",
+    "url": "https://jdih.kemkes.go.id/storage/documents/pdfs/2017permenkes012.pdf"
+  },
+  {
+    "id": "S6",
+    "issued": "2024-07-01",
+    "license": null,
+    "notes": "Base national programme schedule; JDIH status Berlaku.",
+    "publisher": "Kemenkes RI",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Kepmenkes No. HK.01.07/MENKES/1098/2024 tentang Jenis dan Jadwal Imunisasi Program",
+    "url": "https://jdih.kemkes.go.id/storage/documents/pdfs/2024kepmenkes1098.pdf"
+  },
+  {
+    "id": "S7",
+    "issued": "2026-11-30",
+    "license": null,
+    "notes": "JDIH metadata status Berlaku, but the served PDF is watermarked RANCANGAN (draft) on every page. Documentary defect recorded, not resolved; content corroborated by Kemenkes releases and the 3 Dec 2026 national hexavalent launch.",
+    "publisher": "Kemenkes RI",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Kepmenkes No. HK.01.07/MENKES/1450/2026 — Perubahan Kedua atas Kepmenkes 1098/2024",
+    "url": "https://jdih.kemkes.go.id/storage/documents/pdfs/2026kepmenkes1450.pdf"
+  },
+  {
+    "id": "S_AAP_BF",
+    "issued": "2022",
+    "license": null,
+    "notes": "Iron guidance cards compiled from research/us-cdc-aap.md section 5; conflict with IDAI iron supplementation is recorded in conflict_note.",
+    "publisher": "American Academy of Pediatrics (AAP)",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Breastfeeding and the Use of Human Milk (AAP 2022 policy statement)",
+    "url": "https://doi.org/10.1542/peds.2022-057988"
+  },
+  {
+    "id": "S_AAP_ORAL",
+    "issued": "2022",
+    "license": null,
+    "notes": "Guidance cards for oral health compiled from research/us-cdc-aap.md section 6 and Bright Futures 2025 footnote 37.",
+    "publisher": "American Academy of Pediatrics (AAP)",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Oral Health Care for Children and Adolescents (AAP 2022 clinical report)",
+    "url": "https://doi.org/10.1542/peds.2022-060417"
+  },
+  {
+    "id": "S_AAP_SLEEP",
+    "issued": "2022",
+    "license": null,
+    "notes": "Guidance cards for sleep compiled from research/us-cdc-aap.md section 4.",
+    "publisher": "American Academy of Pediatrics (AAP)",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Sleep-Related Infant Deaths: Updated 2022 Recommendations (AAP safe sleep policy statement)",
+    "url": "https://doi.org/10.1542/peds.2022-057990"
+  },
+  {
+    "id": "S_BF2025",
+    "issued": "2025",
+    "license": null,
+    "notes": "Periodicity schedule compiled from research/us-cdc-aap.md section 1. Visit ages only; due-at-age/open-until-next-visit is a tracker convention (D10), not an AAP window.",
+    "publisher": "American Academy of Pediatrics (AAP)",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Bright Futures/AAP Recommendations for Preventive Pediatric Health Care, 2025",
+    "url": "https://downloads.aap.org/AAP/PDF/periodicity_schedule.pdf"
+  },
+  {
+    "id": "S_CDC",
+    "issued": "2022 (reprint 2025-10)",
+    "license": "US Government work (public domain)",
+    "notes": "Downloaded from the Boston.gov mirror named in cdc-milestones.note.md because cdc.gov returned HTTP 403 to curl; the mirror is the 24-page 2022 compilation. 12 age bands, 4 domains, 159 items. Surveillance checklist, not a validated screener.",
+    "publisher": "CDC",
+    "retrieved_at": "2026-12-18",
+    "sha256": "bf617448653f24b2b96a2762721c5c0719ecc36958778a61efb682459ff94652",
+    "title": "Learn the Signs. Act Early. Developmental Milestone Checklists (revised 2022)",
+    "url": "https://www.cdc.gov/act-early/media/pdfs/2025/10/cdc-milestone-checklists-ltsae-english-508.pdf"
+  },
+  {
+    "id": "S_IDAI_VITD",
+    "issued": "2016 / 2017",
+    "license": null,
+    "notes": "Vitamin D guidance cards compiled from research/indonesia-guidelines.md section 8.6. The two IDAI articles conflict with each other; both are recorded in conflict_note.",
+    "publisher": "Ikatan Dokter Anak Indonesia (IDAI)",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Kebutuhan Suplemen Vitamin D pada Anak (IDAI 2016 and 2017 articles)",
+    "url": "https://www.idai.or.id/artikel/klinik/pengasuhan-anak/perlukah-suplemen-vitamin-d"
+  },
+  {
+    "id": "S_KIA2024",
+    "issued": "2024",
+    "license": null,
+    "notes": "KN1-KN3, SHK, KPSP ages, vitamin A, deworming and monthly weighing rows compiled from research/indonesia-guidelines.md section 8. KPSP ages are from Permenkes 66/2014.",
+    "publisher": "Kementerian Kesehatan Republik Indonesia",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Buku KIA (Kesehatan Ibu dan Anak) Cetakan 2024",
+    "url": "https://kesprimkom.kemkes.go.id/assets/uploads/contents/others/Buku_KIA_2024.pdf"
+  },
+  {
+    "id": "S_KPSP",
+    "issued": "2014-09-23 (promulgated 2014-10-10)",
+    "license": "Indonesian public regulation",
+    "notes": "Header verified on p.1: PERATURAN MENTERI KESEHATAN REPUBLIK INDONESIA NOMOR 66 TAHUN 2014. KPSP annex pp. 172-189; 14 age bands, 138 items (42- and 48-month forms print 9 items each).",
+    "publisher": "Kementerian Kesehatan Republik Indonesia",
+    "retrieved_at": "2026-12-18",
+    "sha256": "00af4f0e085132b0fde36409e07121821b0891a990f8c2d9ad82aa1b9792ccaf",
+    "title": "Peraturan Menteri Kesehatan Republik Indonesia Nomor 66 Tahun 2014 tentang Pemantauan Pertumbuhan, Perkembangan, dan Gangguan Tumbuh Kembang Anak",
+    "url": "https://platform.who.int/docs/default-source/mca-documents/policy-documents/law/idn-ch-14-03-law-2014-ind-moh-regulation-66-2014---monitoring-of-growth--development--and-disorder-of-child-growth.pdf"
+  },
+  {
+    "id": "S_WHO_GROWTH",
+    "issued": "2006 (weight, length, BMI, weight-for-length/height); 2007 (head circumference)",
+    "license": "WHO CC BY-NC-SA 3.0 IGO (adaptation, non-commercial; 2006/2007 reports print all rights reserved — see research/who-growth-and-feeding.md)",
+    "notes": "The bundled LMS tables live in internal/growthdata/tables.json; per-workbook source file names, row counts and sha256 hashes are stored in its workbooks metadata. No single fetched file is hashed here, consistent with the sha256 convention for reference sources that are compiled/adapted rather than downloaded verbatim.",
+    "publisher": "World Health Organization",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "WHO Child Growth Standards (2006, 2007) LMS tables (expanded, day 0-1856 / 0.1 cm)",
+    "url": "https://www.who.int/tools/child-growth-standards/standards"
+  },
+  {
+    "id": "S_WHO_IYCF",
+    "issued": "2026-08-04",
+    "license": null,
+    "notes": "Guidance cards for feeding compiled from research/who-growth-and-feeding.md section 5; includes WHO 2022 postnatal guideline Rec. 42 and WHO 2023 complementary feeding guideline.",
+    "publisher": "WHO / UNICEF",
+    "retrieved_at": "2026-12-18",
+    "sha256": null,
+    "title": "Infant and young child feeding (fact sheet, 4 Aug 2026) + WHO complementary feeding guideline 2023",
+    "url": "https://www.who.int/news-room/fact-sheets/detail/infant-and-young-child-feeding"
+  }
+]

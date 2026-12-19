@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Seeded rows are a dated snapshot (researched 2026-12-18) and the migrations are the authoritative seed. Applied migrations are immutable: a correction becomes a new numbered migration, not an edit to an old one. This issue is for reporting the row and the source; a PR with the migration and test can follow.
+        Seeded rows are a dated snapshot (researched 2026-12-18) and live as hash-checked JSON files under `seed/` (with a generated `seed/reference_seed.sql` snapshot). Applied migrations are immutable: a correction edits the seed file, regenerates with `go run ./scripts/seedgen`, and adds a new delta/schema migration, never an edit to an old one. This issue is for reporting the row and the source; a PR with the seed edit, migration and test can follow.
 
         Do not include personal or baby data.
   - type: dropdown
@@ -84,7 +84,7 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I understand applied migrations are immutable and a correction would be applied in a new numbered migration with a test.
+        - label: I understand applied migrations are immutable and a correction edits the seed JSON, regenerates the snapshot, and adds a new numbered delta/schema migration with a test.
           required: true
         - label: This issue contains no personal or baby data.
           required: true

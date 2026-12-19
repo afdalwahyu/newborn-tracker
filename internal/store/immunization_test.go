@@ -135,8 +135,8 @@ func TestSeedSchedulesAreComplete(t *testing.T) {
 	if def != "kemenkes_2024_amended_2026" {
 		t.Errorf("default schedule = %s", def)
 	}
-	if n := countRows(t, db, `SELECT COUNT(*) FROM ref_source`); n != 16 {
-		t.Errorf("ref_source count = %d, want 16", n)
+	if n := countRows(t, db, `SELECT COUNT(*) FROM ref_source`); n != 17 {
+		t.Errorf("ref_source count = %d, want 17", n)
 	}
 	if n := countRows(t, db, `SELECT COUNT(*) FROM ref_vaccine_dose WHERE TRIM(source_ref) = ''`); n != 0 {
 		t.Errorf("%d schedule rows have an empty source_ref", n)

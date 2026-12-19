@@ -6,8 +6,13 @@ cards and WHO growth tables in this repository are a **dated snapshot**
 keeper, not clinical advice. Schedules change: check the official source or a
 clinician before acting on a row.
 
-The migrations under `internal/store/migrations/` are the authoritative seed.
-The seed JSON files used to build them were working files and are not shipped.
+The reference seed lives as JSON data files under `seed/` (one file per domain,
+rows in primary-key order, every column present, explicit `null` for NULL).
+`seed/reference_seed.sql` is the generated canonical SQL snapshot and
+`seed/SHA256SUMS` pins the JSON files. Migrations under
+`internal/store/migrations/` stay immutable: `0001`–`0011` include the original
+seed, and from schema 12 on new reference changes go through the seed files plus
+an immutable delta/schema migration.
 
 ## Provenance reports
 
@@ -30,7 +35,7 @@ publishers' terms; check them before redistributing or commercialising a fork.
 
 | Source | What it backs | Terms |
 |---|---|---|
-| WHO Child Growth Standards (2006, 2007) | `internal/growthdata` LMS tables | WHO publications are CC BY-NC-SA 3.0 IGO per WHO's copyright policy, but the 2006/2007 reports print "All rights reserved" — the ambiguity is recorded in `research/who-growth-and-feeding.md`. Bundled as an adaptation for non-commercial use with attribution; the WHO logo is not used and WHO is not responsible for the adaptation. Commercial reuse needs WHO's permission. |
+| WHO Child Growth Standards (2006, 2007) | `internal/growthdata/tables.json` LMS tables + `ref_source` `S_WHO_GROWTH` | WHO publications are CC BY-NC-SA 3.0 IGO per WHO's copyright policy, but the 2006/2007 reports print "All rights reserved" — the ambiguity is recorded in `research/who-growth-and-feeding.md`. Bundled as an adaptation for non-commercial use with attribution; the WHO logo is not used and WHO is not responsible for the adaptation. Commercial reuse needs WHO's permission. |
 | CDC *Learn the Signs. Act Early.* (2022) | `ref_milestone` (`cdc2022`) | US federal government work |
 | AAP Bright Futures 2025, AAP policy statements | `ref_checkup` (`bright_futures_2025`), AAP guidance cards | AAP copyright; cited by URL/DOI, not reproduced in bulk |
 | Kemenkes RI regulations, Buku KIA 2024 | immunisation schedule, `ref_checkup` (`buku_kia_2024`), KPSP screening ages | Indonesian government publications; titles kept verbatim |
@@ -78,8 +83,9 @@ and `--source` (`--schedule` for immunisation).
 
 Example: a household outside Indonesia that wants CDC 2022 milestones, Bright
 Futures 2025 checkups, AAP sleep guidance and the IDAI comparison immunisation
-schedule. Add a migration (for example `0012_us_pack.sql`; applied migrations are
-immutable), then set `NEWBORN_PACK=us_demo` or pass `pack=us_demo` per call:
+schedule. Add a migration (for example `0013_us_pack.sql`; applied migrations are
+immutable; the pack row also belongs in `seed/packs.json`), then set
+`NEWBORN_PACK=us_demo` or pass `pack=us_demo` per call:
 
 ```sql
 INSERT INTO ref_pack (id, label, is_default) VALUES
@@ -98,17 +104,56 @@ rows first if that is what you follow. `guidance` accepts one or more
 `ref_source` ids, or `*` for every source. The pack does not delete Indonesian
 rows: `pack=all` still returns every seeded source. To make a pack the default
 without an environment variable, set `is_default = 1` on it and `0` on the old
-one. Verified 2026-12-19 against schema 11 (`go test ./...` in
+one. Verified 2026-12-19 against schema 12 (`go test ./...` in
 `golang:1.27-alpine` with zoneinfo mounted).
 
 ## Updating reference data
 
-Applied migrations are immutable. To correct or extend reference data, add a
-new migration (e.g. `0012_…sql`; `0010` is the reference-pack migration and
-`0011` added the checkup window-mode columns), cite
-the source URL and retrieval date in the row's `source_ref`, update the matching
-report in `research/` if the finding changed, and run the full test suite (it
-checks source traceability and the reference row counts).
+`seed/*.json` is the source of truth for the current reference state:
+`ref_source.json`, `packs.json`, `immunization.json`, `milestones.json`,
+`checkups.json` and `guidance.json`. Each row carries every column of its table
+as a snake_case key, with explicit `null` for NULL, ordered by primary key.
+
+1. **Edit the seed file.** Change or add the row in the matching `seed/*.json`
+   file, cite the source URL and retrieval date in its `source_ref`, and update
+   the matching report in `research/` if the finding changed. Keep rows in
+   primary-key order and include every column, using `null` for an absent value.
+2. **Regenerate the snapshot.**
+   `go run ./scripts/seedgen` rewrites `seed/reference_seed.sql` (canonical
+   SQLite `INSERT`s in dependency order) and `seed/SHA256SUMS` (sorted
+   `sha256sum` manifest of the JSON files). `go run ./scripts/seedgen -check`
+   verifies both files match regeneration and exits non-zero on drift without
+   writing.
+3. **Add an immutable migration for existing databases.** Applied migrations
+   are never edited. A new migration (`0013_…sql` onward) carries only the schema
+   and/or delta rows needed to bring an already-migrated database to the new
+   snapshot; reference changes are mirrored in the seed files. `0012_growth_source.sql`
+   is the one data-only migration that predates this workflow: it adds
+   `S_WHO_GROWTH` and the same row is present in `seed/ref_source.json`.
+4. **Run the tests.** `go test ./...` runs the drift test
+   (`internal/store/seed_test.go`), which applies every migration to a fresh
+   temporary database and compares every row and column of the nine reference
+   tables with the seed files in both directions, plus the byte test that
+   `seed/reference_seed.sql` and `seed/SHA256SUMS` match regeneration. It also
+   checks the growth metadata agrees with the `S_WHO_GROWTH` row.
+
+`seed/reference_seed.sql` is a reviewable, reproducible snapshot and is not
+applied by the migrator. `seed/SHA256SUMS` has one line per JSON file in
+`<sha256>  <filename>` format; regenerate it after every seed edit.
+
+### Growth tables provenance
+
+The WHO LMS tables live in `internal/growthdata/tables.json`, embedded at build
+time (`//go:embed`) and parsed once at package init; a parse failure panics as a
+build/data bug. The file carries both the 12 LMS tables (`weight_for_age`,
+`length_for_age`, `bmi_for_age`, `head_for_age`, `weight_for_length`,
+`weight_for_height` per sex) and its provenance: `source` with id
+`S_WHO_GROWTH` (title, publisher, issued, url, licence, retrieved_at) and the
+12 `workbooks` entries (`file`, `rows`, `sha256`). The matching `ref_source` row
+is inserted by `0012_growth_source.sql` and appears in `seed/ref_source.json`;
+its `sha256` is NULL because there is no single fetched source file — the
+per-workbook hashes live in `tables.json`. `scripts/gen_growthdata.py` remains
+the xlsx-to-rows provenance script for regenerating that JSON shape.
 
 ## Using another country's schedule
 
@@ -116,11 +161,13 @@ The seeded schedules are Indonesia-first and the active default pack is
 `indonesia_default`. A non-Indonesian household adds its own reference rows and
 a pack; the seed stays in the database and `pack=all` still returns it.
 
-1. **Add a migration.** Create `internal/store/migrations/0012_<name>.sql` (the
-   next free number). Migration files are embedded (`//go:embed migrations/*.sql`)
-   and applied in order, each in a transaction, recorded in `schema_migrations`.
-   Never edit `0001`–`0011` or any applied migration; put every change in the new
-   file.
+1. **Edit the seed files and add a migration.** Put the new rows in the matching
+   `seed/*.json` files, run `go run ./scripts/seedgen`, and create
+   `internal/store/migrations/0013_<name>.sql` (the next free number) with the
+   delta rows for existing databases. Migration files are embedded
+   (`//go:embed migrations/*.sql`) and applied in order, each in a transaction,
+   recorded in `schema_migrations`. Never edit `0001`–`0012` or any applied
+   migration; put every change in the new file.
 2. **Add sources first.** Insert `ref_source` rows (`id`, `title`, `publisher`,
    `issued`, `url`, `license`, `retrieved_at`, `sha256`, `notes`). Every
    reference row needs a non-empty `source_ref` text and a `ref_source_id`
@@ -173,8 +220,8 @@ a pack; the seed stays in the database and `pack=all` still returns it.
    cards have no such reference.
 9. **Tests.** Run `go test ./...` (or `make test`; CI runs `gofmt -l .`,
    `go vet ./...` and `go test ./...` on Go 1.27 with zoneinfo for
-   `Asia/Jakarta`). Existing tests pin schema version 11, `ref_pack` = 1,
-   `ref_pack_member` = 4, the seeded row counts (159/138/96/12), `ref_source` = 16,
+   `Asia/Jakarta`). Existing tests pin schema version 12, `ref_pack` = 1,
+   `ref_pack_member` = 4, the seeded row counts (159/138/96/12), `ref_source` = 17,
    the `sha256` convention (`sha256` is NULL on every source except
    `S_CDC`/`S_KPSP`) and the schedule/dose/catch-up counts; update those
    assertions or keep the same conventions when adding rows.

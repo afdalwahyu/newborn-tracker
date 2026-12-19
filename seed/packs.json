@@ -1,0 +1,31 @@
+{
+  "packs": [
+    {
+      "id": "indonesia_default",
+      "is_default": 1,
+      "label": "Indonesia — Kemenkes + KPSP + Buku KIA"
+    }
+  ],
+  "members": [
+    {
+      "domain": "checkup",
+      "pack_id": "indonesia_default",
+      "ref_key": "buku_kia_2024"
+    },
+    {
+      "domain": "guidance",
+      "pack_id": "indonesia_default",
+      "ref_key": "*"
+    },
+    {
+      "domain": "immunization",
+      "pack_id": "indonesia_default",
+      "ref_key": "kemenkes_2024_amended_2026"
+    },
+    {
+      "domain": "milestone",
+      "pack_id": "indonesia_default",
+      "ref_key": "kpsp"
+    }
+  ]
+}

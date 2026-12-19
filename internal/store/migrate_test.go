@@ -232,8 +232,8 @@ func TestMigratePopulatedV5AddsImmunization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 11 {
-		t.Fatalf("schema version = %d, want 11", ver)
+	if ver != 12 {
+		t.Fatalf("schema version = %d, want 12", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -334,8 +334,8 @@ func TestMigratePopulatedV6AddsPhase3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 11 {
-		t.Fatalf("schema version = %d, want 11", ver)
+	if ver != 12 {
+		t.Fatalf("schema version = %d, want 12", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -355,7 +355,7 @@ func TestMigratePopulatedV6AddsPhase3(t *testing.T) {
 		{`SELECT COUNT(*) FROM ref_milestone WHERE source_set = 'kpsp'`, 138},
 		{`SELECT COUNT(*) FROM ref_checkup`, 96},
 		{`SELECT COUNT(*) FROM ref_guidance`, 12},
-		{`SELECT COUNT(*) FROM ref_source`, 16},
+		{`SELECT COUNT(*) FROM ref_source`, 17},
 		{`SELECT COUNT(*) FROM milestone`, 0},
 		{`SELECT COUNT(*) FROM checkup`, 0},
 		{`SELECT COUNT(*) FROM ref_pack`, 1},
@@ -457,8 +457,8 @@ func TestMigratePopulatedV9AddsReferencePacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 11 {
-		t.Fatalf("schema version = %d, want 11", ver)
+	if ver != 12 {
+		t.Fatalf("schema version = %d, want 12", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -469,7 +469,7 @@ func TestMigratePopulatedV9AddsReferencePacks(t *testing.T) {
 		{`SELECT COUNT(*) FROM ref_milestone WHERE source_set = 'kpsp'`, 138},
 		{`SELECT COUNT(*) FROM ref_checkup`, 96},
 		{`SELECT COUNT(*) FROM ref_guidance`, 12},
-		{`SELECT COUNT(*) FROM ref_source`, 16},
+		{`SELECT COUNT(*) FROM ref_source`, 17},
 		{`SELECT COUNT(*) FROM ref_pack`, 1},
 		{`SELECT COUNT(*) FROM ref_pack_member`, 4},
 	} {
@@ -585,8 +585,8 @@ func TestMigratePopulatedV10AddsCheckupWindowMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 11 {
-		t.Fatalf("schema version = %d, want 11", ver)
+	if ver != 12 {
+		t.Fatalf("schema version = %d, want 12", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -614,6 +614,103 @@ func TestMigratePopulatedV10AddsCheckupWindowMode(t *testing.T) {
 	}
 	if _, err := db.Exec(`UPDATE ref_checkup SET window_mode = 'bogus' WHERE code = 'bf_1m'`); err == nil {
 		t.Error("DB accepted an invalid window_mode value; CHECK constraint missing")
+	}
+}
+
+// buildV11 turns a populated v10 fixture into a populated v11 database by
+// applying migration 0011 the way the runner does (foreign keys off, then
+// recorded in schema_migrations), so 0012 can be tested on the real
+// pre-growth-source shape.
+func buildV11(t *testing.T, path string) {
+	t.Helper()
+	buildV10(t, path)
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	b, err := os.ReadFile(filepath.Join("migrations", "0011_checkup_window_mode.sql"))
+	if err != nil {
+		t.Fatalf("read 0011: %v", err)
+	}
+	if _, err := raw.Exec(string(b)); err != nil {
+		t.Fatalf("apply 0011: %v", err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (11, '0011_checkup_window_mode.sql', '2026-11-22T00:00:00.000Z')`); err != nil {
+		t.Fatalf("record schema_migrations 11: %v", err)
+	}
+}
+
+// TestMigratePopulatedV11AddsGrowthSource is the migration test for 0012: on a
+// populated v11 database the data-only migration adds the S_WHO_GROWTH
+// provenance row without touching existing reference rows, reaches schema 12,
+// keeps foreign_key_check clean and records a pre-migration snapshot.
+func TestMigratePopulatedV11AddsGrowthSource(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "v11.db")
+	buildV11(t, path)
+
+	snapDir := filepath.Join(dir, "backups")
+	st, err := store.Open(context.Background(), path, store.Options{
+		Location:                    jakarta,
+		Now:                         func() time.Time { return fixedNow },
+		PreMigrateSnapshotDir:       snapDir,
+		PreMigrateSnapshotRetention: 7,
+	})
+	if err != nil {
+		t.Fatalf("migrate populated v11: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	db := st.DB()
+	ver, err := st.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ver != 12 {
+		t.Fatalf("schema version = %d, want 12", ver)
+	}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{`SELECT COUNT(*) FROM events`, 2},
+		{`SELECT COUNT(*) FROM ref_source`, 17},
+		{`SELECT COUNT(*) FROM ref_source WHERE id = 'S_WHO_GROWTH'`, 1},
+		{`SELECT COUNT(*) FROM ref_source WHERE id = 'S_WHO_GROWTH' AND sha256 IS NULL`, 1},
+		{`SELECT COUNT(*) FROM ref_milestone`, 297},
+		{`SELECT COUNT(*) FROM ref_checkup`, 96},
+		{`SELECT COUNT(*) FROM ref_guidance`, 12},
+		{`SELECT COUNT(*) FROM ref_pack`, 1},
+		{`SELECT COUNT(*) FROM ref_pack_member`, 4},
+	} {
+		if got := countRows(t, db, tc.query); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.query, got, tc.want)
+		}
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign_key_check reported %d problem(s) after migration", n)
+	}
+	var title, url, notes string
+	if err := db.QueryRow(`SELECT title, url, notes FROM ref_source WHERE id = 'S_WHO_GROWTH'`).Scan(&title, &url, &notes); err != nil {
+		t.Fatalf("read growth source row: %v", err)
+	}
+	if title == "" || url == "" || notes == "" {
+		t.Fatalf("S_WHO_GROWTH incomplete: title=%q url=%q notes=%q", title, url, notes)
+	}
+	entries, err := os.ReadDir(snapDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if len(e.Name()) > 11 && e.Name()[:11] == "premigrate-" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no premigrate- snapshot in %s", snapDir)
 	}
 }
 
