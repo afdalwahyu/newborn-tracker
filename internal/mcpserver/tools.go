@@ -680,27 +680,3 @@ func (s *Server) handleAssessGrowth(ctx context.Context, c *caller, req mcp.Call
 	}
 	return out, nil
 }
-
-// ---------------------------------------------------------------------------
-// get_growth_chart
-// ---------------------------------------------------------------------------
-
-func (s *Server) handleGrowthChart(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
-	var args struct {
-		Indicator string `json:"indicator"`
-		FromDay   *int   `json:"from_day"`
-		ToDay     *int   `json:"to_day"`
-	}
-	if te := decodeArgs(req, &args); te != nil {
-		return nil, te
-	}
-	res, err := s.svc.GetGrowthChart(ctx, service.GrowthChartRequest{
-		Indicator: args.Indicator,
-		FromDay:   args.FromDay,
-		ToDay:     args.ToDay,
-	})
-	if err != nil {
-		return nil, toToolError(err)
-	}
-	return res, nil
-}

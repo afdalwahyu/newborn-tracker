@@ -201,7 +201,6 @@ status reads), `growth.go`, and `ops.go` (migrations, backups, verify).
 | `correct_event` | Amend or void a record; history is preserved |
 | `get_baby_profile` | Profile facts and the authorized parents |
 | `assess_growth` | Descriptive WHO z-scores for one measurement |
-| `get_growth_chart` | WHO percentile curves + the child's measured points |
 | `get_immunization_status` | Due/overdue/optional doses, next due, catch-up hints |
 | `record_milestone` | One observed CDC 2022 / KPSP milestone prompt |
 | `get_milestone_status` | Milestone checklist: observed / not_observed / upcoming |

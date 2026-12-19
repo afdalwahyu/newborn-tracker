@@ -44,7 +44,7 @@ type Options struct {
 	Logf   func(format string, args ...any)
 }
 
-// New builds the MCP server with all seventeen tools registered.
+// New builds the MCP server with all sixteen tools registered.
 func New(opt Options) *Server {
 	if opt.Now == nil {
 		opt.Now = time.Now
@@ -63,7 +63,7 @@ func New(opt Options) *Server {
 			"Newborn tracking for one baby shared by two parents. Use record_feeding, "+
 				"record_diaper, record_measurement, record_immunization, record_milestone and record_checkup to store what a parent reports, "+
 				"get_daily_summary and query_events to read records back, correct_event to amend a record with an audit trail, get_baby_profile for "+
-				"profile facts, assess_growth/get_growth_chart for WHO growth position, get_immunization_status for the "+
+				"profile facts, assess_growth for WHO growth position (the full growth chart is available via the CLI `newborn growth` only, not as an MCP tool), get_immunization_status for the "+
 				"immunisation schedule, get_milestone_status for the developmental milestone "+
 				"checklist, get_checkup_status for the visit/checkup schedule, get_due_timeline for one date-ordered list across immunisation, checkups and milestone bands, and get_guidance for age-matched parent guidance cards. "+
 				"Every status tool takes an optional pack argument: omit it for the active household reference pack, name a pack id to select another pack, or pass pack=\"all\" to merge every seeded source. "+
@@ -81,7 +81,6 @@ func New(opt Options) *Server {
 	s.mcp.AddTool(s.tool("correct_event", descCorrectEvent, correctEventSchema), s.handler("correct_event", s.handleCorrectEvent))
 	s.mcp.AddTool(s.tool("get_baby_profile", descBabyProfile, getBabyProfileSchema), s.handler("get_baby_profile", s.handleBabyProfile))
 	s.mcp.AddTool(s.tool("assess_growth", descAssessGrowth, assessGrowthSchema), s.handler("assess_growth", s.handleAssessGrowth))
-	s.mcp.AddTool(s.tool("get_growth_chart", descGrowthChart, getGrowthChartSchema), s.handler("get_growth_chart", s.handleGrowthChart))
 	s.mcp.AddTool(s.tool("get_immunization_status", descImmunizationStatus, getImmunizationStatusSchema), s.handler("get_immunization_status", s.handleImmunizationStatus))
 	s.mcp.AddTool(s.tool("record_milestone", descRecordMilestone, recordMilestoneSchema), s.handler("record_milestone", s.handleRecordMilestone))
 	s.mcp.AddTool(s.tool("get_milestone_status", descMilestoneStatus, getMilestoneStatusSchema), s.handler("get_milestone_status", s.handleMilestoneStatus))

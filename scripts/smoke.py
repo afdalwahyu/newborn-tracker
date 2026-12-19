@@ -144,7 +144,7 @@ def main() -> int:
         names = {t["name"] for t in tools}
         expected = {"record_feeding", "record_diaper", "record_measurement", "record_immunization",
                     "get_daily_summary", "query_events", "correct_event", "get_baby_profile",
-                    "assess_growth", "get_growth_chart", "get_immunization_status"}
+                    "assess_growth", "get_immunization_status"}
         check("all eleven tools listed", names == expected, f"got {sorted(names)}")
 
         is_err, body = client.call("record_diaper", {"classification": "wet"})

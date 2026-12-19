@@ -200,7 +200,7 @@ func TestToolsAreListedWithDescriptions(t *testing.T) {
 	}
 	want := []string{"record_feeding", "record_diaper", "record_measurement", "record_immunization",
 		"record_milestone", "record_checkup", "get_daily_summary", "query_events", "correct_event",
-		"get_baby_profile", "assess_growth", "get_growth_chart", "get_immunization_status",
+		"get_baby_profile", "assess_growth", "get_immunization_status",
 		"get_milestone_status", "get_checkup_status", "get_due_timeline", "get_guidance"}
 	got := map[string]bool{}
 	for _, tool := range list.Tools {
@@ -421,6 +421,72 @@ func TestCorrectionIsAuditable(t *testing.T) {
 	}
 	if history[0].(map[string]any)["changed_by_name"] != "Parent Two" {
 		t.Fatalf("correction not attributed: %#v", history[0])
+	}
+}
+
+func TestCorrectEventNestedPayloadValidation(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	who := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-CV1")
+	idOf := func(data map[string]any) string {
+		t.Helper()
+		ev, ok := data["event"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing event in %#v", data)
+		}
+		id, _ := ev["event_id"].(string)
+		if id == "" {
+			t.Fatalf("missing event_id in %#v", ev)
+		}
+		return id
+	}
+
+	fedID := idOf(dataOf(t, call(t, c, "record_feeding", map[string]any{
+		"mode": "bottle", "_identity": who,
+	})))
+	diaID := idOf(dataOf(t, call(t, c, "record_diaper", map[string]any{
+		"classification": "wet", "_identity": who,
+	})))
+	measID := idOf(dataOf(t, call(t, c, "record_measurement", map[string]any{
+		"weight_g": 4500, "_identity": who,
+	})))
+	immID := idOf(dataOf(t, call(t, c, "record_immunization", map[string]any{
+		"vaccine_code": "hepb", "dose_no": 0, "_identity": who,
+	})))
+	msID := idOf(dataOf(t, call(t, c, "record_milestone", map[string]any{
+		"milestone_code": "cdc:02m:01", "_identity": who,
+	})))
+	chkID := idOf(dataOf(t, call(t, c, "record_checkup", map[string]any{
+		"checkup_code": "kemenkes_kn1", "occurred_at": "2026-12-10 09:00", "_identity": who,
+	})))
+
+	cases := []struct {
+		name    string
+		eventID string
+		key     string
+		payload map[string]any
+		field   string
+	}{
+		{"feeding", fedID, "feeding", map[string]any{"mode": "bogus"}, "mode"},
+		{"diaper", diaID, "diaper", map[string]any{"classification": "bogus"}, "classification"},
+		{"measurement", measID, "measurement", map[string]any{"note": "nothing measured"}, "weight_g"},
+		{"immunization", immID, "immunization", map[string]any{"vaccine_code": "", "dose_no": 0}, "vaccine_code"},
+		{"milestone", msID, "milestone", map[string]any{"milestone_code": "cdc:99m:99"}, "milestone_code"},
+		{"checkup", chkID, "checkup", map[string]any{"checkup_code": "does_not_exist"}, "checkup_code"},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := call(t, c, "correct_event", map[string]any{
+				"event_id":  tc.eventID,
+				"reason":    "verify nested payload validation",
+				tc.key:      tc.payload,
+				"_identity": envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", fmt.Sprintf("MSG-CV-%d", i+2)),
+			})
+			e := errorOf(t, res)
+			if e["code"] != "invalid_argument" || e["field"] != tc.field {
+				t.Errorf("%s bad payload = %#v, want invalid_argument/%s", tc.name, e, tc.field)
+			}
+		})
 	}
 }
 
@@ -1067,9 +1133,10 @@ func TestPhase3ArgumentValidationAndCorrection(t *testing.T) {
 	}
 }
 
-// Growth assessment and chart data must work end to end for a profile with a
-// recorded sex, and must refuse to guess when sex is missing.
-func TestAssessGrowthAndChart(t *testing.T) {
+// Growth assessment must work end to end for a profile with a recorded sex.
+// The full growth chart is CLI/service-only and is covered at the service
+// layer; the MCP surface exposes assess_growth only.
+func TestAssessGrowth(t *testing.T) {
 	env := serverEnv(t)
 	seedProfileWithEnv(t, env)
 	c := newClientWithEnv(t, env)
@@ -1107,41 +1174,6 @@ func TestAssessGrowthAndChart(t *testing.T) {
 	}
 	if !foundWAZ {
 		t.Fatal("weight_for_age missing")
-	}
-
-	chart := dataOf(t, call(t, c, "get_growth_chart", map[string]any{
-		"indicator": "weight",
-		"_identity": envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-GROW3"),
-	}))
-	if chart["available"] != true {
-		t.Fatalf("chart unavailable: %#v", chart)
-	}
-	if curves, _ := chart["curves"].([]any); len(curves) != 5 {
-		t.Errorf("expected 5 percentile curves, got %d", len(curves))
-	}
-	if points, _ := chart["points"].([]any); len(points) != 1 {
-		t.Errorf("expected 1 measured point, got %d", len(points))
-	}
-}
-
-// Without a recorded sex the chart says it is unavailable instead of picking one.
-func TestGrowthChartRefusesWithoutSex(t *testing.T) {
-	env := serverEnv(t)
-	cmd := exec.Command(binaryPath, "profile", "init",
-		"--name", "Alta", "--birth-at", "2026-11-18T21:40:00+07:00")
-	cmd.Env = env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("profile init: %v\n%s", err, out)
-	}
-	c := newClientWithEnv(t, env)
-	chart := dataOf(t, call(t, c, "get_growth_chart", map[string]any{
-		"_identity": envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-GROW4"),
-	}))
-	if chart["available"] != false {
-		t.Fatalf("chart should be unavailable without sex: %#v", chart)
-	}
-	if reason, _ := chart["reason"].(string); reason == "" {
-		t.Error("no reason given for unavailable chart")
 	}
 }
 

@@ -427,46 +427,33 @@ const correctEventSchema = `{
     "occurred_at": {"type": "string", "description": "Corrected occurrence time, same formats as record_feeding."},
     "feeding": {
       "type": "object",
-      "description": "Replacement feeding payload — send the COMPLETE corrected feeding record, not just the changed field. Only for feeding events.",
-      "properties": {` + feedingProperties + `},
-      "required": ["mode"],
-      "additionalProperties": false
+      "description": "Complete corrected feeding payload — same fields, enums and rules as record_feeding; send the full payload, not a diff. Only for feeding events.",
+      "additionalProperties": true
     },
     "diaper": {
       "type": "object",
-      "description": "Replacement diaper payload. Only for diaper events.",
-      "properties": {
-        "classification": {"type": "string", "enum": ["wet", "meconium", "transitional", "mixed", "unknown"]}
-      },
-      "required": ["classification"],
-      "additionalProperties": false
+      "description": "Complete corrected diaper payload — same fields, enums and rules as record_diaper (classification is required); send the full payload, not a diff. Only for diaper events.",
+      "additionalProperties": true
     },
     "measurement": {
       "type": "object",
-      "description": "Replacement growth measurement payload — send the COMPLETE corrected measurement, not just the changed field. Only for measurement events.",
-      "properties": {` + measurementProperties + `},
-      "additionalProperties": false
+      "description": "Complete corrected measurement payload — same fields, enums and rules as record_measurement; send the full payload, not a diff. Only for measurement events.",
+      "additionalProperties": true
     },
     "immunization": {
       "type": "object",
-      "description": "Replacement immunization payload — send the COMPLETE corrected dose (vaccine_code and dose_no are required), not just the changed field. Only for immunization events.",
-      "properties": {` + immunizationProperties + `},
-      "required": ["vaccine_code", "dose_no"],
-      "additionalProperties": false
+      "description": "Complete corrected immunization payload — same fields, enums and rules as record_immunization (vaccine_code and dose_no are required); send the full payload, not a diff. Only for immunization events.",
+      "additionalProperties": true
     },
     "milestone": {
       "type": "object",
-      "description": "Replacement milestone payload — send the COMPLETE corrected milestone record. Only for milestone events.",
-      "properties": {` + milestoneProperties + `},
-      "required": ["milestone_code"],
-      "additionalProperties": false
+      "description": "Complete corrected milestone payload — same fields, enums and rules as record_milestone (milestone_code is required); send the full payload, not a diff. Only for milestone events.",
+      "additionalProperties": true
     },
     "checkup": {
       "type": "object",
-      "description": "Replacement checkup payload — send the COMPLETE corrected checkup record (checkup_code required). Only for checkup events.",
-      "properties": {` + checkupProperties + `},
-      "required": ["checkup_code"],
-      "additionalProperties": false
+      "description": "Complete corrected checkup payload — same fields, enums and rules as record_checkup (checkup_code is required); send the full payload, not a diff. Only for checkup events.",
+      "additionalProperties": true
     },
     "note": {"type": "string", "maxLength": 500},
     ` + identitySchema + `
@@ -490,21 +477,6 @@ const assessGrowthSchema = `{
       "type": "string",
       "description": "Measurement event to assess. Omit to assess the most recent measurement."
     },
-    ` + identitySchema + `
-  },
-  "additionalProperties": false
-}`
-
-const getGrowthChartSchema = `{
-  "type": "object",
-  "properties": {
-    "indicator": {
-      "type": "string",
-      "enum": ["weight", "length", "head", "bmi"],
-      "description": "Which growth chart: weight-for-age, length/height-for-age, head-circumference-for-age or BMI-for-age. Default weight."
-    },
-    "from_day": {"type": "integer", "minimum": 0, "maximum": 1856, "description": "First age in days to include in the reference curves. Default 0."},
-    "to_day": {"type": "integer", "minimum": 0, "maximum": 1856, "description": "Last age in days to include. Default 1856 (60.98 months)."},
     ` + identitySchema + `
   },
   "additionalProperties": false
@@ -542,7 +514,7 @@ Read the response carefully before speaking: counts describe RECORDED events onl
 
 	descQueryEvents = `Query recorded events over a date range, newest data paged via limit/offset. Returns actual database rows with their event_id, so use it for questions like "how many wet diapers yesterday", "when was the last feed", or to find an event_id before correcting it. Voided events are excluded unless include_void=true.`
 
-	descCorrectEvent = `Correct or void an existing record, preserving audit history. Send the COMPLETE corrected record (the whole feeding payload, not just the changed field) plus a reason in the parent's words. Nothing is deleted: the previous version is kept in event_revisions and the correction is attributed to the parent who sent it. Use void=true only when the record should not have existed at all.`
+	descCorrectEvent = `Correct or void an existing record, preserving audit history. Send the COMPLETE corrected record (the whole feeding payload, not just the changed field) plus a reason in the parent's words. Copy the full payload shape from the matching record_* tool — e.g. feeding rules live in record_feeding. Nothing is deleted: the previous version is kept in event_revisions and the correction is attributed to the parent who sent it. Use void=true only when the record should not have existed at all.`
 
 	descBabyProfile = `Return the baby profile (name, birth date/time, birth measurements, gestational age, delivery information) and the authorized parents. Birth weight/length/head circumference are profile facts, not growth tracking.`
 
@@ -551,10 +523,6 @@ Read the response carefully before speaking: counts describe RECORDED events onl
 - This is DESCRIPTIVE, not diagnostic: it reports a z-score, the WHO cut-off it falls under ("below -2 SD (WHO cut-off)"), and a percentile derived from z. Never turn it into a diagnosis such as "stunted", "malnourished" or "faltering".
 - Requires the child's sex in the profile; with sex missing or unknown every indicator returns not_computed with the reason.
 - Uses corrected age for preterm births (GA < 37w0d) until 24 months chronological, and says so in notes. A missing field is "not recorded", never carried forward.`
-
-	descGrowthChart = `Return the data needed to draw a WHO growth chart: the child's measured points (value, z-score, percentile, age in days) and the WHO reference percentile curves (3rd, 15th, 50th, 85th, 97th).
-
-Use indicator weight (default), length, head or bmi. The child's sex must be recorded as male or female; otherwise the response says the chart is unavailable and why — never substitute a default sex.`
 
 	descRecordImmunization = `Record ONE immunisation dose the child received. vaccine_code and dose_no are required; dose_no is the series position printed on the card (0 = birth dose HB-0), never inferred from the order doses are reported.
 

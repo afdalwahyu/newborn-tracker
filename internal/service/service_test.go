@@ -28,6 +28,12 @@ var fixedNow = time.Date(2026, 11, 22, 10, 0, 0, 0, jakarta)
 
 func newService(t *testing.T) (*service.Service, *store.Store) {
 	t.Helper()
+	sex := domain.Sex("male")
+	return newServiceWithSex(t, &sex)
+}
+
+func newServiceWithSex(t *testing.T, sex *domain.Sex) (*service.Service, *store.Store) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "service.db")
 	st, err := store.Open(context.Background(), path, store.Options{
 		Location:        jakarta,
@@ -53,10 +59,9 @@ func newService(t *testing.T) (*service.Service, *store.Store) {
 	length := 490
 	head := 340
 	ga := 38*7 + 3
-	sex := domain.Sex("male")
 	if _, err := svc.InitBabyProfile(context.Background(), domain.BabyInput{
 		Name: &name, BirthAt: &birth, BirthWeightG: &weight, BirthLengthMM: &length,
-		HeadCircumferenceMM: &head, GestationalAgeDays: &ga, Sex: &sex,
+		HeadCircumferenceMM: &head, GestationalAgeDays: &ga, Sex: sex,
 	}, nil); err != nil {
 		t.Fatalf("create baby: %v", err)
 	}
@@ -354,6 +359,21 @@ func TestServiceGrowthAssessmentAndChart(t *testing.T) {
 	}
 	if len(chart.Points) != 1 || len(chart.Curves) != 5 {
 		t.Errorf("chart points/curves = %d/%d, want 1/5", len(chart.Points), len(chart.Curves))
+	}
+}
+
+// Without a recorded sex the chart says it is unavailable instead of picking one.
+func TestServiceGrowthChartRefusesWithoutSex(t *testing.T) {
+	svc, _ := newServiceWithSex(t, nil)
+	chart, err := svc.GetGrowthChart(context.Background(), service.GrowthChartRequest{Indicator: "weight"})
+	if err != nil {
+		t.Fatalf("growth chart: %v", err)
+	}
+	if chart.Available {
+		t.Fatalf("chart should be unavailable without sex: %+v", chart)
+	}
+	if chart.Reason == "" {
+		t.Error("no reason given for unavailable chart")
 	}
 }
 
