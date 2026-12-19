@@ -352,6 +352,41 @@ func TestEffectiveTransferWithoutObservationIsRejected(t *testing.T) {
 	}
 }
 
+// An LLM often spells "not recorded" as an explicit JSON null. The handler must
+// decode that exactly like an omitted field (nil = unrecorded), not as a value and
+// not as an error: a record must never be lost to a trailing "breast_side": null.
+func TestExplicitNullForOptionalFieldsIsTreatedAsOmitted(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	res := call(t, c, "record_feeding", map[string]any{
+		"mode":            "breastfeeding",
+		"breast_side":     nil,
+		"duration_min":    nil,
+		"transfer_status": nil,
+		"latch_observed":  nil,
+		"occurred_at":     nil,
+		"note":            nil,
+		"amounts":         nil,
+		"_identity":       envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-NULLS"),
+	})
+	data := dataOf(t, res)
+	if dup, _ := data["duplicate"].(bool); dup {
+		t.Fatal("first record flagged duplicate")
+	}
+	feeding, ok := data["event"].(map[string]any)["feeding"].(map[string]any)
+	if !ok {
+		t.Fatalf("event has no feeding payload: %#v", data)
+	}
+	for _, field := range []string{"breast_side", "duration_min", "latch_observed"} {
+		if v, present := feeding[field]; present && v != nil {
+			t.Errorf("%s = %v, want null (unrecorded)", field, v)
+		}
+	}
+	if got := feeding["transfer_status"]; got != "unknown" {
+		t.Errorf("transfer_status = %v, want unknown (the schema default)", got)
+	}
+}
+
 func TestUnknownAmountStaysUnknownThroughSummary(t *testing.T) {
 	seedProfile(t)
 	c := newClient(t)

@@ -5,6 +5,12 @@ package mcpserver
 // signed caller envelope `_identity` must be declared explicitly — the MCP SDK
 // validates arguments against these schemas, and an undeclared property would be
 // rejected before the handler could explain itself.
+//
+// Every optional property is nullable (type [T, null], enum gains null): the Go
+// handlers decode an omitted key and an explicit null identically (nil pointer =
+// not recorded), so an LLM that spells "unstated" as null — a common habit — must
+// not have the whole call rejected by a client-side JSON Schema validator.
+// TestOptionalPropertiesAreNullable guards the convention.
 
 // identitySchema is a JSON object *member list* (no outer braces): it is spliced
 // into a schema's "properties" object, so wrapping it in braces again would both
@@ -35,37 +41,37 @@ const feedingProperties = `"mode": {
     "description": "How the feed was delivered. Use 'breastfeeding' for a direct breastfeed with no bottle, 'bottle' for expressed milk / formula / donor milk only, 'breastfeeding_and_bottle' when a breastfeed was followed or supplemented by a bottle in the same episode."
   },
   "breast_side": {
-    "type": "string",
-    "enum": ["left", "right", "both", "unknown"],
+    "type": ["string", null],
+    "enum": ["left", "right", "both", "unknown", null],
     "description": "Side(s) offered at the breast. Omit or use 'unknown' when the parent did not say. Not allowed for mode=bottle."
   },
   "duration_min": {
-    "type": "integer",
+    "type": ["integer", null],
     "minimum": 0,
     "maximum": 240,
     "description": "Minutes at the breast as observed by the parent. This is a DURATION only: never present it, convert it, or reason about it as millilitres of milk. Omit when the parent did not give a duration."
   },
   "transfer_status": {
-    "type": "string",
-    "enum": ["effective", "uncertain", "unknown"],
+    "type": ["string", null],
+    "enum": ["effective", "uncertain", "unknown", null],
     "default": "unknown",
     "description": "What the parent OBSERVED about milk transfer. Use 'effective' only when they explicitly described effective suckling/swallowing; use 'uncertain' when they expressed doubt; use 'unknown' (default) when they said nothing about it. Duration is never evidence of transfer."
   },
   "latch_observed": {
-    "type": "boolean",
+    "type": ["boolean", null],
     "description": "true only if the parent explicitly reported a good/observed latch. false if they reported a poor or absent latch. Omit when unstated — omitted is not false."
   },
   "swallow_observed": {
-    "type": "boolean",
+    "type": ["boolean", null],
     "description": "true only if the parent explicitly reported hearing/seeing swallowing. Omit when unstated."
   },
   "observations": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "The parent's own words about latch, swallowing, or how the feed went. Quote them; do not interpret."
   },
   "amounts": {
-    "type": "array",
+    "type": ["array", null],
     "maxItems": 4,
     "description": "Supplementation / expressed milk given in this feed, one entry per kind. Omit when nothing was given by bottle or spoon.",
     "items": {
@@ -76,23 +82,23 @@ const feedingProperties = `"mode": {
           "enum": ["hand_expressed_colostrum", "expressed_breast_milk", "formula", "donor_milk"]
         },
         "amount_ml": {
-          "type": ["number", "null"],
+          "type": ["number", null],
           "minimum": 0,
           "maximum": 500,
           "description": "Measured volume in ml. Use 0 only when the parent said none was taken. Use null (or omit) when an amount was given but is unknown — never estimate."
         },
-        "notes": {"type": "string", "maxLength": 200}
+        "notes": {"type": ["string", null], "maxLength": 200}
       },
       "required": ["kind"],
       "additionalProperties": false
     }
   },
   "occurred_at": {
-    "type": "string",
+    "type": ["string", null],
     "description": "When the feed HAPPENED, if not now. RFC3339 with offset (2026-11-22T03:10:00+07:00), or a local time in the household timezone (2026-11-22T03:10, 2026-11-22 03:10, or 03:10 for today). Omit when the parent is reporting in real time."
   },
   "note": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Short free-text note from the parent that does not fit the structured fields."
   }`
@@ -108,29 +114,29 @@ const recordFeedingSchema = `{
 }`
 
 const measurementProperties = `"weight_g": {
-    "type": "integer",
+    "type": ["integer", null],
     "minimum": 300,
     "maximum": 30000,
     "description": "Measured weight in grams. Omit when weight was not measured at this visit — never send 0 or repeat an earlier value."
   },
   "length_mm": {
-    "type": "integer",
+    "type": ["integer", null],
     "minimum": 150,
     "maximum": 1500,
     "description": "Measured body length in millimetres. Omit when not measured."
   },
   "head_circumference_mm": {
-    "type": "integer",
+    "type": ["integer", null],
     "minimum": 150,
     "maximum": 700,
     "description": "Measured head circumference in millimetres. Omit when not measured."
   },
   "occurred_at": {
-    "type": "string",
+    "type": ["string", null],
     "description": "When the measurement was taken (a visit or weighing), if not now. RFC3339 with offset, or a local time in the household timezone (2026-11-22T03:10, 2026-11-22 03:10, or 03:10 for today)."
   },
   "note": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Where/whom it was measured by, or the parent's own words."
   }`
@@ -155,36 +161,36 @@ const immunizationProperties = `"vaccine_code": {
     "description": "Explicit series position as printed on the record; 0 is the birth dose (HB-0). Never infer a dose number from the order doses were reported."
   },
   "occurred_at": {
-    "type": "string",
+    "type": ["string", null],
     "description": "When the vaccine was GIVEN, if not now. RFC3339 with offset (2026-11-22T09:00:00+07:00), or a local time in the household timezone (2026-11-22T09:00, 2026-11-22 09:00, or 09:00 for today)."
   },
   "facility": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Where it was given (puskesmas, posyandu, clinic, hospital). Omit when not stated."
   },
   "batch_no": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Vaccine batch/lot number as printed on the vial or card. Omit when not stated."
   },
   "route": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Route as recorded (e.g. Intramuskular, Subkutan, Oral, Intrakutan). Omit when not stated."
   },
   "site": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Injection/administration site as recorded (e.g. paha kiri). Omit when not stated."
   },
   "provider": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Who administered it (name or role). Omit when not stated."
   },
   "note": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Short free-text note that does not fit the structured fields."
   }`
@@ -203,7 +209,7 @@ const recordImmunizationSchema = `{
 // vocabulary: omitted = active household pack; '<id>' = that pack; 'all' =
 // every seeded source merged.
 const packProperty = `"pack": {
-    "type": "string",
+    "type": ["string", null],
     "description": "Reference pack to evaluate: omit for the active household pack (NEWBORN_PACK, else the seeded default such as indonesia_default); pass a pack id to select that pack; pass \"all\" to merge every seeded source. Overrides nothing else: an explicit schedule_id or source argument wins. Unknown pack ids are rejected with invalid_argument listing the valid packs."
   }`
 
@@ -211,12 +217,12 @@ const getImmunizationStatusSchema = `{
   "type": "object",
   "properties": {
     "schedule_id": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Reference schedule to evaluate: kemenkes_2024_amended_2026 (national programme) or idai_2027 (IDAI comparison + optional vaccines). Overrides pack. Omit to use the active reference pack's immunisation schedule (default: kemenkes_2024_amended_2026)."
     },
     ` + packProperty + `,
     "as_of": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Local date to evaluate the schedule at, YYYY-MM-DD (or RFC3339). Omit for today."
     },
     ` + identitySchema + `
@@ -233,10 +239,10 @@ const recordDiaperSchema = `{
       "description": "What was in the diaper: 'wet' (urine only), 'meconium' (first dark sticky stools), 'transitional' (greenish-brown changing stools), 'mixed' (urine and stool together), 'unknown' (a change happened but the content was not noted)."
     },
     "occurred_at": {
-      "type": "string",
+      "type": ["string", null],
       "description": "When the diaper change HAPPENED, if not now. RFC3339 with offset, or a local time in the household timezone (2026-11-22T03:10, 2026-11-22 03:10, or 03:10 for today)."
     },
-    "note": {"type": "string", "maxLength": 500},
+    "note": {"type": ["string", null], "maxLength": 500},
     ` + identitySchema + `
   },
   "required": ["classification"],
@@ -249,17 +255,17 @@ const milestoneProperties = `"milestone_code": {
     "description": "Reference milestone code from get_milestone_status: cdc:02m:01 (CDC 2022) or kpsp:03m:01 (KPSP). Read the exact code from the status list; never invent one."
   },
   "achieved_at": {
-    "type": "string",
+    "type": ["string", null],
     "description": "Local date YYYY-MM-DD when the parent says the milestone happened. Omit when they did not say — omitted means 'noted today', never a guessed date. Must be on/after the birth date and not in the future."
   },
   "observed_by": {
-    "type": "string",
-    "enum": ["parent", "clinician"],
+    "type": ["string", null],
+    "enum": ["parent", "clinician", null],
     "default": "parent",
     "description": "Who observed the milestone: parent (default) or clinician."
   },
   "note": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Short free-text note from the parent that does not fit the structured fields."
   }`
@@ -278,16 +284,16 @@ const getMilestoneStatusSchema = `{
   "type": "object",
   "properties": {
     "as_of": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Local date YYYY-MM-DD to evaluate the checklist at (or RFC3339). Omit for today."
     },
     "include_upcoming": {
-      "type": "boolean",
+      "type": ["boolean", null],
       "default": true,
       "description": "Include items of the next age band when it is within the upcoming window (default 30 days). Default true."
     },
     "source": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Optional source_set filter: kpsp, cdc2022 (cdc is accepted as an alias), or all to merge every seeded source. Overrides pack. Omit to use the active reference pack."
     },
     ` + packProperty + `,
@@ -302,12 +308,12 @@ const checkupProperties = `"checkup_code": {
     "description": "Reference checkup code from get_checkup_status: e.g. kemenkes_kn1, kemenkes_kn2, kemenkes_kn3, kemenkes_shk, bf_newborn, bf_2m, kemenkes_kpsp_03m, kemenkes_vita_6m, kemenkes_weigh_00. Read the exact code from the status list."
   },
   "facility": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Where it happened (puskesmas, posyandu, clinic, hospital). Omit when not stated."
   },
   "note": {
-    "type": "string",
+    "type": ["string", null],
     "maxLength": 500,
     "description": "Short free-text note that does not fit the structured fields."
   }`
@@ -330,16 +336,16 @@ const getCheckupStatusSchema = `{
   "type": "object",
   "properties": {
     "as_of": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Local date YYYY-MM-DD to evaluate the schedule at (or RFC3339). Omit for today."
     },
     "include_weigh": {
-      "type": "boolean",
+      "type": ["boolean", null],
       "default": false,
       "description": "Include the 60 monthly weighing rows and allow a weigh row to be chosen as next. Default false."
     },
     "source": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Optional source_set filter: buku_kia_2024, bright_futures_2025 (any seeded source_set), or all to merge every seeded source. Overrides pack. Omit to use the active reference pack."
     },
     ` + packProperty + `,
@@ -352,11 +358,11 @@ const getDueTimelineSchema = `{
   "type": "object",
   "properties": {
     "as_of": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Local date YYYY-MM-DD to evaluate the timeline at (or RFC3339). Omit for today."
     },
     "limit": {
-      "type": "integer",
+      "type": ["integer", null],
       "minimum": 1,
       "maximum": 200,
       "description": "Maximum entries to return (default 10). next is computed from the full sorted list, not from the truncated slice."
@@ -371,11 +377,11 @@ const getGuidanceSchema = `{
   "type": "object",
   "properties": {
     "as_of": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Local date YYYY-MM-DD to select guidance cards for (or RFC3339). Omit for today."
     },
     "source": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Optional ref_source id filter (e.g. S_WHO_IYCF, S_AAP_SLEEP) or all for every source. Overrides pack. Omit to use the active reference pack."
     },
     ` + packProperty + `,
@@ -388,7 +394,7 @@ const getDailySummarySchema = `{
   "type": "object",
   "properties": {
     "date": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Local calendar day as YYYY-MM-DD in the household timezone. Omit for today."
     },
     ` + identitySchema + `
@@ -399,13 +405,13 @@ const getDailySummarySchema = `{
 const queryEventsSchema = `{
   "type": "object",
   "properties": {
-    "from_date": {"type": "string", "description": "First local day to include, YYYY-MM-DD. Defaults to 7 days before to_date."},
-    "to_date": {"type": "string", "description": "Last local day to include, YYYY-MM-DD. Defaults to today."},
+    "from_date": {"type": ["string", null], "description": "First local day to include, YYYY-MM-DD. Defaults to 7 days before to_date."},
+    "to_date": {"type": ["string", null], "description": "Last local day to include, YYYY-MM-DD. Defaults to today."},
     "kind": {
-      "type": "string", "enum": ["feeding", "diaper", "measurement", "immunization", "milestone", "checkup", "all"], "description": "Filter by event kind. Default all."},
-    "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Page size, default 50."},
-    "offset": {"type": "integer", "minimum": 0, "description": "Rows to skip, for paging. Default 0."},
-    "include_void": {"type": "boolean", "description": "Include events that were voided by a correction. Default false."},
+      "type": ["string", null], "enum": ["feeding", "diaper", "measurement", "immunization", "milestone", "checkup", "all", null], "description": "Filter by event kind. Default all."},
+    "limit": {"type": ["integer", null], "minimum": 1, "maximum": 200, "description": "Page size, default 50."},
+    "offset": {"type": ["integer", null], "minimum": 0, "description": "Rows to skip, for paging. Default 0."},
+    "include_void": {"type": ["boolean", null], "description": "Include events that were voided by a correction. Default false."},
     ` + identitySchema + `
   },
   "additionalProperties": false
@@ -421,41 +427,41 @@ const correctEventSchema = `{
       "description": "Why the record is being changed, in the parent's words. Required: it is stored in the audit history."
     },
     "void": {
-      "type": "boolean",
+      "type": ["boolean", null],
       "description": "true marks the whole record as void (recorded by mistake). Cannot be combined with field changes."
     },
-    "occurred_at": {"type": "string", "description": "Corrected occurrence time, same formats as record_feeding."},
+    "occurred_at": {"type": ["string", null], "description": "Corrected occurrence time, same formats as record_feeding."},
     "feeding": {
-      "type": "object",
+      "type": ["object", null],
       "description": "Complete corrected feeding payload — same fields, enums and rules as record_feeding; send the full payload, not a diff. Only for feeding events.",
       "additionalProperties": true
     },
     "diaper": {
-      "type": "object",
+      "type": ["object", null],
       "description": "Complete corrected diaper payload — same fields, enums and rules as record_diaper (classification is required); send the full payload, not a diff. Only for diaper events.",
       "additionalProperties": true
     },
     "measurement": {
-      "type": "object",
+      "type": ["object", null],
       "description": "Complete corrected measurement payload — same fields, enums and rules as record_measurement; send the full payload, not a diff. Only for measurement events.",
       "additionalProperties": true
     },
     "immunization": {
-      "type": "object",
+      "type": ["object", null],
       "description": "Complete corrected immunization payload — same fields, enums and rules as record_immunization (vaccine_code and dose_no are required); send the full payload, not a diff. Only for immunization events.",
       "additionalProperties": true
     },
     "milestone": {
-      "type": "object",
+      "type": ["object", null],
       "description": "Complete corrected milestone payload — same fields, enums and rules as record_milestone (milestone_code is required); send the full payload, not a diff. Only for milestone events.",
       "additionalProperties": true
     },
     "checkup": {
-      "type": "object",
+      "type": ["object", null],
       "description": "Complete corrected checkup payload — same fields, enums and rules as record_checkup (checkup_code is required); send the full payload, not a diff. Only for checkup events.",
       "additionalProperties": true
     },
-    "note": {"type": "string", "maxLength": 500},
+    "note": {"type": ["string", null], "maxLength": 500},
     ` + identitySchema + `
   },
   "required": ["event_id", "reason"],
@@ -474,7 +480,7 @@ const assessGrowthSchema = `{
   "type": "object",
   "properties": {
     "event_id": {
-      "type": "string",
+      "type": ["string", null],
       "description": "Measurement event to assess. Omit to assess the most recent measurement."
     },
     ` + identitySchema + `
