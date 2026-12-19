@@ -232,8 +232,8 @@ func TestMigratePopulatedV5AddsImmunization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 12 {
-		t.Fatalf("schema version = %d, want 12", ver)
+	if ver != 13 {
+		t.Fatalf("schema version = %d, want 13", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -334,8 +334,8 @@ func TestMigratePopulatedV6AddsPhase3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 12 {
-		t.Fatalf("schema version = %d, want 12", ver)
+	if ver != 13 {
+		t.Fatalf("schema version = %d, want 13", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -457,8 +457,8 @@ func TestMigratePopulatedV9AddsReferencePacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 12 {
-		t.Fatalf("schema version = %d, want 12", ver)
+	if ver != 13 {
+		t.Fatalf("schema version = %d, want 13", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -585,8 +585,8 @@ func TestMigratePopulatedV10AddsCheckupWindowMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 12 {
-		t.Fatalf("schema version = %d, want 12", ver)
+	if ver != 13 {
+		t.Fatalf("schema version = %d, want 13", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -641,10 +641,171 @@ func buildV11(t *testing.T, path string) {
 	}
 }
 
+// buildV12 turns a populated v11 fixture into a populated v12 database by
+// applying migration 0012 the way the runner does (foreign keys off, then
+// recorded in schema_migrations), so 0013 can be tested on the real
+// pre-provenance shape.
+func buildV12(t *testing.T, path string) {
+	t.Helper()
+	buildV11(t, path)
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	b, err := os.ReadFile(filepath.Join("migrations", "0012_growth_source.sql"))
+	if err != nil {
+		t.Fatalf("read 0012: %v", err)
+	}
+	if _, err := raw.Exec(string(b)); err != nil {
+		t.Fatalf("apply 0012: %v", err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (12, '0012_growth_source.sql', '2026-11-22T00:00:00.000Z')`); err != nil {
+		t.Fatalf("record schema_migrations 12: %v", err)
+	}
+}
+
+// TestMigratePopulatedV12AddsProvenance is the migration test for 0013: a
+// populated v12 database upgrades cleanly to schema 13, every reference row gets
+// a non-empty source_locator, source_ref prose is preserved verbatim, S_KPSP.url
+// becomes the canonical IPANI copy, the 15 NULL-hash sources gain the explicit
+// reason clause, the FK check stays clean and a pre-migration snapshot is made.
+func TestMigratePopulatedV12AddsProvenance(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "v12.db")
+	buildV12(t, path)
+
+	sourceRefs := func(db *sql.DB) map[string]string {
+		out := map[string]string{}
+		for _, spec := range []struct {
+			table, pk string
+		}{
+			{"ref_milestone", "code"},
+			{"ref_checkup", "code"},
+			{"ref_guidance", "id"},
+		} {
+			rows, err := db.Query(`SELECT ` + spec.pk + `, source_ref FROM ` + spec.table)
+			if err != nil {
+				t.Fatalf("read %s.source_ref before migration: %v", spec.table, err)
+			}
+			for rows.Next() {
+				var key, ref string
+				if err := rows.Scan(&key, &ref); err != nil {
+					rows.Close()
+					t.Fatal(err)
+				}
+				out[spec.table+"/"+key] = ref
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			rows.Close()
+		}
+		return out
+	}
+
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sourceRefs(raw)
+	raw.Close()
+	if len(before) != 297+96+12 {
+		t.Fatalf("pre-migration source_ref rows = %d, want 405", len(before))
+	}
+
+	snapDir := filepath.Join(dir, "backups")
+	st, err := store.Open(context.Background(), path, store.Options{
+		Location:                    jakarta,
+		Now:                         func() time.Time { return fixedNow },
+		PreMigrateSnapshotDir:       snapDir,
+		PreMigrateSnapshotRetention: 7,
+	})
+	if err != nil {
+		t.Fatalf("migrate populated v12: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	db := st.DB()
+	ver, err := st.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ver != 13 {
+		t.Fatalf("schema version = %d, want 13", ver)
+	}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{`SELECT COUNT(*) FROM ref_milestone`, 297},
+		{`SELECT COUNT(*) FROM ref_checkup`, 96},
+		{`SELECT COUNT(*) FROM ref_guidance`, 12},
+		{`SELECT COUNT(*) FROM ref_milestone WHERE TRIM(source_locator) = ''`, 0},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE TRIM(source_locator) = ''`, 0},
+		{`SELECT COUNT(*) FROM ref_guidance WHERE TRIM(source_locator) = ''`, 0},
+		{`SELECT COUNT(*) FROM ref_source WHERE sha256 IS NOT NULL`, 2},
+		{`SELECT COUNT(*) FROM ref_source WHERE sha256 IS NULL AND notes LIKE '%sha256 NULL — no fetched source file was hashed:%'`, 15},
+		{`SELECT COUNT(*) FROM ref_source WHERE id = 'S_KPSP' AND url = 'https://www.ipani.org/wp-content/uploads/2018/02/PMK-No.-66-ttg-Pemantauan-Tumbuh-Kembang-Anak.pdf'`, 1},
+		{`SELECT COUNT(*) FROM ref_source WHERE id = 'S_KPSP' AND notes LIKE '%platform.who.int%' AND notes LIKE '%mirror%'`, 1},
+	} {
+		if got := countRows(t, db, tc.query); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.query, got, tc.want)
+		}
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign_key_check reported %d problem(s) after migration", n)
+	}
+
+	after := sourceRefs(db)
+	if len(after) != len(before) {
+		t.Fatalf("source_ref rows after migration = %d, want %d", len(after), len(before))
+	}
+	for key, want := range before {
+		if got := after[key]; got != want {
+			t.Errorf("%s source_ref changed: got %q, want %q", key, got, want)
+		}
+	}
+
+	for _, tc := range []struct {
+		table, pk, key, want string
+	}{
+		{"ref_milestone", "code", "cdc:02m:01", "2 bulan, Social/Emotional, butir 1 (hal. 1)"},
+		{"ref_milestone", "code", "kpsp:03m:01", "Lampiran KPSP, umur 3 bulan, butir 1 (hal. 172)"},
+		{"ref_checkup", "code", "bf_newborn", "research/us-cdc-aap.md §1"},
+		{"ref_guidance", "id", "1", "research/who-growth-and-feeding.md §5"},
+	} {
+		var locator string
+		if err := db.QueryRow(`SELECT source_locator FROM `+tc.table+` WHERE `+tc.pk+` = ?`, tc.key).Scan(&locator); err != nil {
+			t.Fatalf("read locator %s/%s: %v", tc.table, tc.key, err)
+		}
+		if locator != tc.want {
+			t.Errorf("%s %s source_locator = %q, want %q", tc.table, tc.key, locator, tc.want)
+		}
+	}
+
+	entries, err := os.ReadDir(snapDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if len(e.Name()) > 11 && e.Name()[:11] == "premigrate-" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no premigrate- snapshot in %s", snapDir)
+	}
+}
+
 // TestMigratePopulatedV11AddsGrowthSource is the migration test for 0012: on a
 // populated v11 database the data-only migration adds the S_WHO_GROWTH
-// provenance row without touching existing reference rows, reaches schema 12,
-// keeps foreign_key_check clean and records a pre-migration snapshot.
+// provenance row without touching existing reference rows; the runner also
+// applies 0013, reaching schema 13, keeps foreign_key_check clean and records a
+// pre-migration snapshot.
 func TestMigratePopulatedV11AddsGrowthSource(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "v11.db")
@@ -668,8 +829,8 @@ func TestMigratePopulatedV11AddsGrowthSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 12 {
-		t.Fatalf("schema version = %d, want 12", ver)
+	if ver != 13 {
+		t.Fatalf("schema version = %d, want 13", ver)
 	}
 	for _, tc := range []struct {
 		query string

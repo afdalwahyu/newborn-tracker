@@ -291,7 +291,7 @@ All URLs accessed **2026-12-18** (Asia/Jakarta).
 | S20 | Same page, re-posted | Ditjen Kesehatan Primer dan Komunitas | 12 Jun 2025 | https://kesprimkom.kemkes.go.id/konten/146/152/0/buku-kesehatan-ibu-dan-anak-kia |
 | S21 | "Revisi Buku KIA 2025 Disosialisasikan" | Kalimantan Post | 13 Feb 2025 | https://kalimantanpost.com/2025/02/revisi-buku-kia-2025-disosialisasikan/ |
 | S22 | "Dinkes Balangan Sosialisasikan Revisi Buku KIA 2025" | KIM Kabupaten Balangan | 12 Feb 2025 | https://kim-kabupaten-balangan.kim.id/berita/read/dinkes-balangan-sosialisasikan-revi23643-631107100101/59 |
-| S23 | Permenkes No. 66 Tahun 2014 tentang Pemantauan Pertumbuhan, Perkembangan, dan Gangguan Tumbuh Kembang Anak | Kemenkes RI | 23 Sep 2014 (promulgated 10 Oct 2014) | http://www.ipani.org/wp-content/uploads/2018/02/PMK-No.-66-ttg-Pemantauan-Tumbuh-Kembang-Anak.pdf |
+| S23 | Permenkes No. 66 Tahun 2014 tentang Pemantauan Pertumbuhan, Perkembangan, dan Gangguan Tumbuh Kembang Anak | Kemenkes RI | 23 Sep 2014 (promulgated 10 Oct 2014) | https://www.ipani.org/wp-content/uploads/2018/02/PMK-No.-66-ttg-Pemantauan-Tumbuh-Kembang-Anak.pdf |
 | S24 | Permenkes No. 2 Tahun 2020 tentang Standar Antropometri Anak | Kemenkes RI | 2 Jan 2020 (promulgated 8 Jan 2020) | https://jdih.kemkes.go.id/storage/documents/pdfs/2020permenkes002.pdf |
 | S25 | "Pemberian Vitamin A Rutin: Cegah Penyakit, Jaga Kesehatan Anak" | Ayo Sehat, Kemenkes RI | 9 Oct 2023 | https://ayosehat.kemkes.go.id/pemberian-vitamin-a-rutin-cegah-penyakit-jaga-kesehatan-anak |
 | S26 | "Perlukah suplementasi vitamin dan mineral pada bayi dan anak?" | IDAI | 28 Aug 2017 | https://www.idai.or.id/artikel/klinik/pengasuhan-anak/perlukah-suplementasi-vitamin-dan-mineral-pada-bayi-dan-anak |
@@ -306,7 +306,7 @@ All URLs accessed **2026-12-18** (Asia/Jakarta).
 | S35 | LSM record: Skrining PJB Kritis training for puskesmas/provincial managers, 2024 | Kemenkes LMS | 2024 | https://lms.kemkes.go.id/courses/baf40600-b1d1-48ec-b8c5-ec1144322c01 |
 | S36 | "IDAI Umumkan Jadwal Imunisasi Anak 2027" | CNN Indonesia | 30 Nov 2026 | https://www.cnnindonesia.com/gaya-hidup/20261130071904-255-1433044/idai-umumkan-jadwal-imunisasi-anak-2027 |
 
-*Note on S23:* the file is hosted on ipani.org, not on JDIH; the PDF's own header reads "PERATURAN MENTERI KESEHATAN REPUBLIK INDONESIA NOMOR 66 TAHUN 2014". A JDIH/BPK record for Permenkes 66/2014 was located (`https://peraturan.bpk.go.id/Details/154776/permenkes-no-66-tahun-2014`) but the full text was read from the ipani copy.
+*Note on S23:* the file is hosted on ipani.org, not on JDIH; the PDF's own header reads "PERATURAN MENTERI KESEHATAN REPUBLIK INDONESIA NOMOR 66 TAHUN 2014". A JDIH/BPK record for Permenkes 66/2014 was located (`https://peraturan.bpk.go.id/Details/154776/permenkes-no-66-tahun-2014`) but the full text was read from the ipani copy. That IPANI copy is the canonical URL for `ref_source` `S_KPSP` (the copy read and hashed); the platform.who.int copy of the same document (`https://platform.who.int/docs/default-source/mca-documents/policy-documents/law/idn-ch-14-03-law-2014-ind-moh-regulation-66-2014---monitoring-of-growth--development--and-disorder-of-child-growth.pdf`) is a mirror and is recorded in `S_KPSP.notes`.
 
 ---
 

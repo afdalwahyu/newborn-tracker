@@ -11,8 +11,9 @@ rows in primary-key order, every column present, explicit `null` for NULL).
 `seed/reference_seed.sql` is the generated canonical SQL snapshot and
 `seed/SHA256SUMS` pins the JSON files. Migrations under
 `internal/store/migrations/` stay immutable: `0001`–`0011` include the original
-seed, and from schema 12 on new reference changes go through the seed files plus
-an immutable delta/schema migration.
+seed, `0012` adds the `S_WHO_GROWTH` row, and `0013` adds the structured
+provenance fields (schema 13). From schema 12 on new reference changes go
+through the seed files plus an immutable delta/schema migration.
 
 ## Provenance reports
 
@@ -27,6 +28,53 @@ in `research/` at the path the value cites:
 
 Each report carries its source URLs, access dates and an explicit list of what
 could not be verified.
+
+## Source references and provenance
+
+Every reference row in `ref_milestone`, `ref_checkup` and `ref_guidance` carries
+three complementary provenance fields:
+
+| Field | Meaning |
+|---|---|
+| `ref_source_id` | Document identity: foreign key to `ref_source(id)` (title, publisher, issued, canonical `url`, `retrieved_at`, `sha256`, `notes`). |
+| `source_locator` | The mechanical pinpoint inside the cited document — page, item or section — short and repeatable; not a copy of the full citation. |
+| `source_ref` | Human-readable citation prose naming the document and the research report pointer. Preserved as written; it is not parsed at runtime. |
+
+`source_locator` backfill rules (applied identically by migration
+`0013_provenance_fields.sql` and the seed JSON; `source_locator` is
+`NOT NULL DEFAULT ''` with the backfill leaving no empty values):
+
+* `ref_milestone`: the substring of `source_ref` after the first `", "`, dropping
+  the leading document name — e.g. `CDC LTSAE milestone checklist, 2 bulan,
+  Social/Emotional, butir 1 (hal. 1)` → `2 bulan, Social/Emotional, butir 1
+  (hal. 1)`, and `Permenkes 66/2014, Lampiran KPSP, umur 3 bulan, butir 1
+  (hal. 172)` → `Lampiran KPSP, umur 3 bulan, butir 1 (hal. 172)`. A row with no
+  `", "` falls back to the full `source_ref` trimmed.
+* `ref_checkup` and `ref_guidance`: the research-report pointer at the start of
+  `source_ref`, i.e. the text before the first `" ("` when the value starts with
+  `research/` — e.g. `research/us-cdc-aap.md §1` or
+  `research/indonesia-guidelines.md §8.4 and §10.11`. A row without a `research/`
+  prefix or `" ("` falls back to the full `source_ref` trimmed.
+
+**Canonical URL rule.** `ref_source.url` holds one canonical URL per document:
+the copy that was read and hashed. Mirrors are recorded in `ref_source.notes`,
+not in `url`. For example `S_KPSP.url` is the IPANI copy of Permenkes 66/2014
+that was read and hashed; the `platform.who.int` copy is a mirror noted in
+`S_KPSP.notes` and in `research/indonesia-guidelines.md` (S23). The provenance
+test checks that every `ref_source.url` is a valid `http`/`https` URL, that all
+normalised URLs (lowercase scheme+host, no fragment, no trailing slash) are
+unique, and that when a reference row embeds a URL in `source_ref` it either
+matches that row's own canonical URL or is one of the explicitly listed
+secondary-document URLs — the rule that catches the KPSP mirror conflict.
+
+**sha256 policy.** `ref_source.sha256` is a 64-character lowercase hex hash only
+when a byte copy was fetched and verified; otherwise it is `NULL` and
+`ref_source.notes` must contain an explicit clause of the form
+`sha256 NULL — no fetched source file was hashed: <short reason>` (compiled from
+the research report, URL landing page only, operational regulation read online,
+or per-workbook hashes recorded elsewhere). `S_CDC` and `S_KPSP` carry hashes.
+The provenance test enforces both the 64-hex shape and the clause on every NULL
+row.
 
 ## Sources and reuse terms
 
@@ -83,7 +131,7 @@ and `--source` (`--schedule` for immunisation).
 
 Example: a household outside Indonesia that wants CDC 2022 milestones, Bright
 Futures 2025 checkups, AAP sleep guidance and the IDAI comparison immunisation
-schedule. Add a migration (for example `0013_us_pack.sql`; applied migrations are
+schedule. Add a migration (for example `0014_us_pack.sql`; applied migrations are
 immutable; the pack row also belongs in `seed/packs.json`), then set
 `NEWBORN_PACK=us_demo` or pass `pack=us_demo` per call:
 
@@ -104,7 +152,7 @@ rows first if that is what you follow. `guidance` accepts one or more
 `ref_source` ids, or `*` for every source. The pack does not delete Indonesian
 rows: `pack=all` still returns every seeded source. To make a pack the default
 without an environment variable, set `is_default = 1` on it and `0` on the old
-one. Verified 2026-12-19 against schema 12 (`go test ./...` in
+one. Verified 2026-12-19 against schema 13 (`go test ./...` in
 `golang:1.27-alpine` with zoneinfo mounted).
 
 ## Updating reference data
@@ -115,9 +163,15 @@ one. Verified 2026-12-19 against schema 12 (`go test ./...` in
 as a snake_case key, with explicit `null` for NULL, ordered by primary key.
 
 1. **Edit the seed file.** Change or add the row in the matching `seed/*.json`
-   file, cite the source URL and retrieval date in its `source_ref`, and update
+   file, cite the source URL and retrieval date in its `source_ref`, set
+   `source_locator` to the pinpoint inside the cited document (milestone rule:
+   text after the first `", "`; checkup/guidance rule: research-report pointer
+   before the first `" ("` — see Source references and provenance), and update
    the matching report in `research/` if the finding changed. Keep rows in
    primary-key order and include every column, using `null` for an absent value.
+   In `ref_source.json`, set one canonical `url` (the copy read and hashed;
+   mirrors go in `notes`) and either a verified 64-hex `sha256` or a `notes`
+   clause `sha256 NULL — no fetched source file was hashed: <reason>`.
 2. **Regenerate the snapshot.**
    `go run ./scripts/seedgen` rewrites `seed/reference_seed.sql` (canonical
    SQLite `INSERT`s in dependency order) and `seed/SHA256SUMS` (sorted
@@ -125,17 +179,22 @@ as a snake_case key, with explicit `null` for NULL, ordered by primary key.
    verifies both files match regeneration and exits non-zero on drift without
    writing.
 3. **Add an immutable migration for existing databases.** Applied migrations
-   are never edited. A new migration (`0013_…sql` onward) carries only the schema
+   are never edited. A new migration (`0014_…sql` onward) carries only the schema
    and/or delta rows needed to bring an already-migrated database to the new
    snapshot; reference changes are mirrored in the seed files. `0012_growth_source.sql`
-   is the one data-only migration that predates this workflow: it adds
-   `S_WHO_GROWTH` and the same row is present in `seed/ref_source.json`.
+   (adds `S_WHO_GROWTH`) and `0013_provenance_fields.sql` (adds `source_locator`,
+   resets `S_KPSP.url`, appends the sha256-NULL clauses) are the two data-carrying
+   migrations that predate this workflow; the same rows/values are present in
+   `seed/*.json` and the drift test enforces that.
 4. **Run the tests.** `go test ./...` runs the drift test
    (`internal/store/seed_test.go`), which applies every migration to a fresh
    temporary database and compares every row and column of the nine reference
    tables with the seed files in both directions, plus the byte test that
    `seed/reference_seed.sql` and `seed/SHA256SUMS` match regeneration. It also
-   checks the growth metadata agrees with the `S_WHO_GROWTH` row.
+   checks the growth metadata agrees with the `S_WHO_GROWTH` row. The provenance
+   tests (`internal/store/provenance_test.go`) check every reference row has a
+   non-empty `source_locator` and source, canonical URLs are unique and match the
+   prose rule, and every NULL `sha256` carries the written reason clause.
 
 `seed/reference_seed.sql` is a reviewable, reproducible snapshot and is not
 applied by the migrator. `seed/SHA256SUMS` has one line per JSON file in
@@ -163,15 +222,18 @@ a pack; the seed stays in the database and `pack=all` still returns it.
 
 1. **Edit the seed files and add a migration.** Put the new rows in the matching
    `seed/*.json` files, run `go run ./scripts/seedgen`, and create
-   `internal/store/migrations/0013_<name>.sql` (the next free number) with the
+   `internal/store/migrations/0014_<name>.sql` (the next free number) with the
    delta rows for existing databases. Migration files are embedded
    (`//go:embed migrations/*.sql`) and applied in order, each in a transaction,
-   recorded in `schema_migrations`. Never edit `0001`–`0012` or any applied
+   recorded in `schema_migrations`. Never edit `0001`–`0013` or any applied
    migration; put every change in the new file.
 2. **Add sources first.** Insert `ref_source` rows (`id`, `title`, `publisher`,
-   `issued`, `url`, `license`, `retrieved_at`, `sha256`, `notes`). Every
-   reference row needs a non-empty `source_ref` text and a `ref_source_id`
-   foreign key naming its source.
+   `issued`, `url`, `license`, `retrieved_at`, `sha256`, `notes`). Use one
+   canonical `url` per document (the copy read and hashed; mirrors go in
+   `notes`), and give `notes` an explicit `sha256 NULL — no fetched source file
+   was hashed: …` clause when `sha256` is NULL. Every reference row needs a
+   non-empty `source_ref` text, a non-empty `source_locator` pinpoint and a
+   `ref_source_id` foreign key naming its source.
 3. **Immunisation.** Add a `ref_schedule_version` row for the new schedule, its
    doses in `ref_vaccine_dose` (unique per `schedule_id`, `vaccine_code`,
    `dose_no`; `vaccine_code` must be a lowercase slug of `a–z`, `0–9`, `_` or
@@ -202,12 +264,12 @@ a pack; the seed stays in the database and `pack=all` still returns it.
    Futures rows declare `'tracker'` (`bf_3_5d` is due at birth + 72 h via
    `age_min_hours`; `bf_5y` sets `close_at_months = 72`; the last KPSP band sets
    `close_at_months = 66`). Required columns include `code`, `source_set`,
-   `kind`, `title`, `source_ref` and `ref_source_id`; `what_id` and `why_id`
+   `kind`, `title`, `source_ref`, `source_locator` and `ref_source_id`; `what_id` and `why_id`
    hold Indonesian text and `what_en`/`why_en`/`title_en` the English siblings.
 6. **Guidance.** Add rows to `ref_guidance`. `get_guidance` filters by `source`
    (a `ref_source` id or `all`) and by pack; a pack's `guidance` member is a
-   `ref_source_id` or `*` for every source. `text_id` (Indonesian) and
-   `source_ref` are required; `text_en` is optional.
+   `ref_source_id` or `*` for every source. `text_id` (Indonesian), `source_ref`
+   and `source_locator` are required; `text_en` is optional.
 7. **Add the pack.** Insert one `ref_pack` row and one `ref_pack_member` row per
    domain (`immunization`, `milestone`, `checkup`, `guidance`). A domain you omit
    is unfiltered for that pack. Set `NEWBORN_PACK=<id>` or pass `pack=<id>` per
@@ -220,8 +282,9 @@ a pack; the seed stays in the database and `pack=all` still returns it.
    cards have no such reference.
 9. **Tests.** Run `go test ./...` (or `make test`; CI runs `gofmt -l .`,
    `go vet ./...` and `go test ./...` on Go 1.27 with zoneinfo for
-   `Asia/Jakarta`). Existing tests pin schema version 12, `ref_pack` = 1,
+   `Asia/Jakarta`). Existing tests pin schema version 13, `ref_pack` = 1,
    `ref_pack_member` = 4, the seeded row counts (159/138/96/12), `ref_source` = 17,
-   the `sha256` convention (`sha256` is NULL on every source except
-   `S_CDC`/`S_KPSP`) and the schedule/dose/catch-up counts; update those
-   assertions or keep the same conventions when adding rows.
+   the `sha256` policy (`S_CDC`/`S_KPSP` carry 64-hex hashes; every other source
+   has NULL plus the explicit reason clause in `notes`) and the
+   schedule/dose/catch-up counts; update those assertions or keep the same
+   conventions when adding rows.
