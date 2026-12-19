@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -20,19 +19,21 @@ import (
 	"github.com/afdalwahyu/newborn-tracker/internal/config"
 	"github.com/afdalwahyu/newborn-tracker/internal/domain"
 	"github.com/afdalwahyu/newborn-tracker/internal/identity"
+	"github.com/afdalwahyu/newborn-tracker/internal/present"
+	"github.com/afdalwahyu/newborn-tracker/internal/service"
 	"github.com/afdalwahyu/newborn-tracker/internal/store"
 )
 
 // Version is the MCP implementation version reported to clients.
 const Version = "1.0.0"
 
-// Server wires the store and identity policy into MCP tools.
+// Server wires the service and identity policy into MCP tools.
 type Server struct {
-	store *store.Store
-	cfg   *config.Config
-	mcp   *server.MCPServer
-	now   func() time.Time
-	logf  func(format string, args ...any)
+	svc  *service.Service
+	cfg  *config.Config
+	mcp  *server.MCPServer
+	now  func() time.Time
+	logf func(format string, args ...any)
 }
 
 // Options for New.
@@ -51,7 +52,7 @@ func New(opt Options) *Server {
 	if opt.Logf == nil {
 		opt.Logf = func(string, ...any) {}
 	}
-	s := &Server{store: opt.Store, cfg: opt.Config, now: opt.Now, logf: opt.Logf}
+	s := &Server{svc: service.New(opt.Store), cfg: opt.Config, now: opt.Now, logf: opt.Logf}
 
 	s.mcp = server.NewMCPServer(
 		"newborn-tracker",
@@ -157,7 +158,7 @@ func (s *Server) authenticate(ctx context.Context, req mcp.CallToolRequest) (*ca
 		}
 	}
 
-	parent, err := s.store.LookupParent(ctx, env.ActorWaID)
+	parent, err := s.svc.LookupParent(ctx, env.ActorWaID)
 	switch {
 	case errors.Is(err, store.ErrUnknownSender):
 		return nil, &toolError{
@@ -199,7 +200,7 @@ func (s *Server) localCaller(ctx context.Context) (*caller, *toolError) {
 		}
 		waID = s.cfg.Parents[0].WaID
 	}
-	parent, err := s.store.LookupParent(ctx, waID)
+	parent, err := s.svc.LookupParent(ctx, waID)
 	if err != nil {
 		if errors.Is(err, store.ErrUnknownSender) || errors.Is(err, store.ErrInactive) {
 			return nil, &toolError{Code: "unauthorized_sender", Message: err.Error()}
@@ -235,8 +236,16 @@ func errInternal(err error) *toolError {
 	return &toolError{Code: "internal", Message: "the tracker hit an internal error", Hint: err.Error()}
 }
 
-// toToolError maps domain/store errors onto stable codes.
+// toToolError maps domain/store/parse errors onto stable codes.
 func toToolError(err error) *toolError {
+	var pe *present.ParseError
+	if errors.As(err, &pe) {
+		return &toolError{Code: "invalid_argument", Message: pe.Message, Field: pe.Field, Hint: pe.Hint}
+	}
+	var nfe *service.NotFoundError
+	if errors.As(err, &nfe) {
+		return &toolError{Code: "not_found", Message: nfe.Message}
+	}
 	if ve, ok := domain.AsValidationError(err); ok {
 		return &toolError{Code: "invalid_argument", Message: ve.Message, Field: ve.Field}
 	}
@@ -298,34 +307,5 @@ func (s *Server) handler(name string,
 		s.logf("mcp tool=%s outcome=ok parent=%s chat_type=%s dur_ms=%d",
 			name, c.actor.Parent.ID, c.actor.ChatType, time.Since(started).Milliseconds())
 		return okResult(data), nil
-	}
-}
-
-// parseOccurredAt accepts RFC3339 with an offset, or local wall-clock forms in
-// the household timezone.
-func parseOccurredAt(raw string, loc *time.Location, now time.Time) (time.Time, *toolError) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return now, nil
-	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		return t, nil
-	}
-	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02T15:04", "2006-01-02 15:04"} {
-		if t, err := time.ParseInLocation(layout, raw, loc); err == nil {
-			return t, nil
-		}
-	}
-	for _, layout := range []string{"15:04:05", "15:04"} {
-		if t, err := time.ParseInLocation(layout, raw, loc); err == nil {
-			return time.Date(now.In(loc).Year(), now.In(loc).Month(), now.In(loc).Day(),
-				t.Hour(), t.Minute(), t.Second(), 0, loc), nil
-		}
-	}
-	return time.Time{}, &toolError{
-		Code:    "invalid_argument",
-		Field:   "occurred_at",
-		Message: fmt.Sprintf("could not parse occurred_at %q", raw),
-		Hint:    "use RFC3339 with offset (2026-11-22T03:10:00+07:00) or a local time like 2026-11-22T03:10, 2026-11-22 03:10, or 03:10 for today",
 	}
 }

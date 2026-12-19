@@ -12,27 +12,24 @@ package main
 
 import (
 	"context"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/afdalwahyu/newborn-tracker/internal/applicability"
-	"github.com/afdalwahyu/newborn-tracker/internal/backup"
 	"github.com/afdalwahyu/newborn-tracker/internal/checkup"
 	"github.com/afdalwahyu/newborn-tracker/internal/config"
 	"github.com/afdalwahyu/newborn-tracker/internal/domain"
-	"github.com/afdalwahyu/newborn-tracker/internal/growth"
 	"github.com/afdalwahyu/newborn-tracker/internal/httpapi"
 	"github.com/afdalwahyu/newborn-tracker/internal/logging"
 	"github.com/afdalwahyu/newborn-tracker/internal/mcpserver"
+	"github.com/afdalwahyu/newborn-tracker/internal/present"
+	"github.com/afdalwahyu/newborn-tracker/internal/service"
 	"github.com/afdalwahyu/newborn-tracker/internal/store"
 )
 
@@ -140,12 +137,22 @@ func openStore(cfg *config.Config) (*store.Store, error) {
 				WaID: p.WaID, AltWaIDs: p.AltWaIDs, DisplayName: p.DisplayName, Role: p.Role,
 			})
 		}
-		if _, err := st.UpsertParents(context.Background(), seeds); err != nil {
+		if _, err := service.New(st).UpsertParents(context.Background(), seeds); err != nil {
 			st.Close()
 			return nil, fmt.Errorf("seed authorized parents: %w", err)
 		}
 	}
 	return st, nil
+}
+
+// openService opens the store (including parent seeding) and wraps it in the
+// service layer used by every CLI command.
+func openService(cfg *config.Config) (*service.Service, *store.Store, error) {
+	st, err := openStore(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return service.New(st), st, nil
 }
 
 func mustConfig() (*config.Config, error) {
@@ -181,7 +188,8 @@ func runServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	bk := backup.New(st.DB(), cfg.BackupDir, cfg.BackupRetention, nil)
+	svc := service.New(st)
+	bk := svc.BackupManager(cfg.BackupDir, cfg.BackupRetention)
 
 	// Snapshot before anything else mutates the database this run (migrations have
 	// already been applied by Open; this protects the state going forward and gives
@@ -213,7 +221,7 @@ func runServe(args []string) error {
 		}
 	}()
 
-	ver, _ := st.SchemaVersion(ctx)
+	ver, _ := svc.SchemaVersion(ctx)
 	log.Info("newborn-tracker serving", "version", Version, "schema_version", ver,
 		"timezone", cfg.TZName, "http_addr", cfg.HTTPAddr, "db", cfg.DBPath,
 		"backup_dir", cfg.BackupDir, "backup_hours", cfg.BackupInterval.Hours())
@@ -239,7 +247,7 @@ func runServe(args []string) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
-	if err := st.Checkpoint(shutdownCtx); err != nil {
+	if err := svc.Checkpoint(shutdownCtx); err != nil {
 		log.Warn("wal checkpoint on shutdown failed", "error", err.Error())
 	}
 	return nil
@@ -294,12 +302,12 @@ func runMigrate(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(cfg)
+	svc, st, err := openService(cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	v, err := st.SchemaVersion(context.Background())
+	v, err := svc.SchemaVersion(context.Background())
 	if err != nil {
 		return err
 	}
@@ -317,15 +325,14 @@ func runBackup(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(cfg)
+	svc, st, err := openService(cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	mgr := backup.New(st.DB(), cfg.BackupDir, cfg.BackupRetention, nil)
 
 	if *list {
-		files, err := mgr.List()
+		files, err := svc.ListBackups(cfg.BackupDir, cfg.BackupRetention)
 		if err != nil {
 			return err
 		}
@@ -339,7 +346,7 @@ func runBackup(args []string) error {
 		return nil
 	}
 
-	f, err := mgr.Run(context.Background())
+	f, err := svc.Backup(context.Background(), cfg.BackupDir, cfg.BackupRetention)
 	if err != nil {
 		return err
 	}
@@ -377,146 +384,27 @@ func runExport(args []string) error {
 		return err
 	}
 	defer st.Close()
+	svc := service.New(st)
 
-	loc := cfg.Location
-	now := time.Now().In(loc)
-	to := *toDate
-	if to == "" {
-		to = now.Format("2006-01-02")
-	}
-	toDay, err := time.ParseInLocation("2006-01-02", to, loc)
+	now := time.Now().In(cfg.Location)
+	res, err := svc.Export(ctx, service.ExportRequest{
+		Format: *format,
+		From:   *fromDate,
+		To:     *toDate,
+		Now:    now,
+	})
 	if err != nil {
-		return fmt.Errorf("--to must be YYYY-MM-DD: %w", err)
-	}
-	from := *fromDate
-	if from == "" {
-		from = "2000-01-01"
-	}
-	fromDay, err := time.ParseInLocation("2006-01-02", from, loc)
-	if err != nil {
-		return fmt.Errorf("--from must be YYYY-MM-DD: %w", err)
-	}
-	if toDay.Before(fromDay) {
-		return fmt.Errorf("--to must not be before --from")
-	}
-
-	const pageSize = 200
-	var events []store.Event
-	for offset := 0; ; {
-		page, total, err := st.QueryEvents(ctx, store.QueryFilter{
-			From:  fromDay.UTC(),
-			To:    toDay.AddDate(0, 0, 1).UTC(),
-			Limit: pageSize, Offset: offset, IncludeVoid: true,
-		})
-		if err != nil {
-			return err
-		}
-		events = append(events, page...)
-		offset += len(page)
-		if len(page) == 0 || offset >= total {
-			break
-		}
-	}
-
-	var buf []byte
-	if *format == "json" {
-		baby, err := st.GetBaby(ctx)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		type exportDoc struct {
-			ExportedAt time.Time     `json:"exported_at"`
-			Timezone   string        `json:"timezone"`
-			From       string        `json:"from"`
-			To         string        `json:"to"`
-			Profile    *store.Baby   `json:"profile"`
-			EventCount int           `json:"event_count"`
-			Events     []store.Event `json:"events"`
-		}
-		doc := exportDoc{
-			ExportedAt: now, Timezone: loc.String(), From: from, To: to,
-			EventCount: len(events), Events: events,
-		}
-		if !errors.Is(err, store.ErrNotFound) && baby.Name != "" {
-			doc.Profile = &baby
-		}
-		buf, err = json.MarshalIndent(doc, "", "  ")
-		if err != nil {
-			return err
-		}
-		buf = append(buf, '\n')
-	} else {
-		var sb strings.Builder
-		cw := csv.NewWriter(&sb)
-		header := []string{"event_id", "kind", "occurred_at", "recorded_at", "recorded_by", "status", "revision", "note",
-			"feeding_mode", "breast_side", "breast_duration_min", "transfer_status", "amounts",
-			"diaper_classification", "weight_g", "length_mm", "head_circumference_mm"}
-		if err := cw.Write(header); err != nil {
-			return err
-		}
-		for _, ev := range events {
-			row := make([]string, len(header))
-			row[0], row[1] = ev.EventID, ev.Kind
-			row[2] = ev.OccurredAt.In(loc).Format(time.RFC3339)
-			row[3] = ev.RecordedAt.In(loc).Format(time.RFC3339)
-			row[4] = ev.RecordedBy.DisplayName
-			row[5] = ev.Status
-			row[6] = strconv.Itoa(ev.Revision)
-			if ev.Note != nil {
-				row[7] = *ev.Note
-			}
-			if ev.Feeding != nil {
-				row[8] = ev.Feeding.Mode
-				if ev.Feeding.BreastSide != nil {
-					row[9] = *ev.Feeding.BreastSide
-				}
-				if ev.Feeding.DurationMin != nil {
-					row[10] = strconv.Itoa(*ev.Feeding.DurationMin)
-				}
-				row[11] = ev.Feeding.TransferStatus
-				var parts []string
-				for _, a := range ev.Feeding.Amounts {
-					if a.AmountML == nil {
-						parts = append(parts, a.Kind+"=?")
-					} else {
-						parts = append(parts, fmt.Sprintf("%s=%.1fml", a.Kind, *a.AmountML))
-					}
-				}
-				row[12] = strings.Join(parts, " | ")
-			}
-			if ev.Diaper != nil {
-				row[13] = ev.Diaper.Classification
-			}
-			if ev.Measurement != nil {
-				if ev.Measurement.WeightG != nil {
-					row[14] = strconv.Itoa(*ev.Measurement.WeightG)
-				}
-				if ev.Measurement.LengthMM != nil {
-					row[15] = strconv.Itoa(*ev.Measurement.LengthMM)
-				}
-				if ev.Measurement.HeadCircumferenceMM != nil {
-					row[16] = strconv.Itoa(*ev.Measurement.HeadCircumferenceMM)
-				}
-			}
-			if err := cw.Write(row); err != nil {
-				return err
-			}
-		}
-		cw.Flush()
-		if err := cw.Error(); err != nil {
-			return err
-		}
-		buf = []byte(sb.String())
+		return err
 	}
 
 	if *outPath != "" {
-		if err := os.WriteFile(*outPath, buf, 0o600); err != nil {
+		if err := os.WriteFile(*outPath, res.Data, 0o600); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "exported %d event(s) to %s\n", len(events), *outPath)
+		fmt.Fprintf(os.Stderr, "exported %d event(s) to %s\n", res.EventCount, *outPath)
 		return nil
 	}
-	_, err = os.Stdout.Write(buf)
+	_, err = os.Stdout.Write(res.Data)
 	return err
 }
 
@@ -532,7 +420,7 @@ func runHealthcheck(args []string) error {
 	defer st.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err := st.SchemaVersion(ctx); err != nil {
+	if _, err := service.New(st).SchemaVersion(ctx); err != nil {
 		return err
 	}
 	return nil
@@ -548,7 +436,7 @@ func runVerify(args []string) error {
 	if *path == "" {
 		return fmt.Errorf("--path is required")
 	}
-	if err := backup.Verify(*path); err != nil {
+	if err := service.VerifySnapshot(*path); err != nil {
 		return fmt.Errorf("snapshot %s is NOT usable: %w", *path, err)
 	}
 	fi, err := os.Stat(*path)
@@ -571,7 +459,7 @@ func runParents(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(cfg)
+	svc, st, err := openService(cfg)
 	if err != nil {
 		return err
 	}
@@ -580,7 +468,7 @@ func runParents(args []string) error {
 
 	switch args[0] {
 	case "list":
-		people, err := st.ListParents(ctx)
+		people, err := svc.ListParents(ctx)
 		if err != nil {
 			return err
 		}
@@ -605,7 +493,7 @@ func runParents(args []string) error {
 				alts = append(alts, a)
 			}
 		}
-		n, err := st.UpsertParents(ctx, []store.ParentSeed{
+		n, err := svc.UpsertParents(ctx, []store.ParentSeed{
 			{WaID: *waID, AltWaIDs: alts, DisplayName: *name, Role: *role},
 		})
 		if err != nil {
@@ -622,7 +510,7 @@ func runParents(args []string) error {
 		if *waID == "" {
 			return fmt.Errorf("--wa-id is required")
 		}
-		if err := st.SetParentActive(ctx, *waID, false); err != nil {
+		if err := svc.SetParentActive(ctx, *waID, false); err != nil {
 			return err
 		}
 		fmt.Println("deactivated")
@@ -644,7 +532,7 @@ func runProfile(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(cfg)
+	svc, st, err := openService(cfg)
 	if err != nil {
 		return err
 	}
@@ -653,7 +541,7 @@ func runProfile(args []string) error {
 
 	switch args[0] {
 	case "show":
-		baby, err := st.GetBaby(ctx)
+		baby, err := svc.GetBaby(ctx)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				fmt.Println(`{"profile": null}`)
@@ -745,9 +633,9 @@ func runProfile(args []string) error {
 
 		var baby store.Baby
 		if args[0] == "init" {
-			baby, err = st.CreateBaby(ctx, in, nil)
+			baby, err = svc.InitBabyProfile(ctx, in, nil)
 		} else {
-			baby, err = st.UpdateBaby(ctx, in, nil)
+			baby, err = svc.UpdateBabyProfile(ctx, in, nil)
 		}
 		if err != nil {
 			return err
@@ -776,47 +664,23 @@ func runGrowth(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(cfg)
+	svc, st, err := openService(cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	ctx := context.Background()
-	baby, err := st.GetBaby(ctx)
+	res, err := svc.GetGrowthChart(ctx, service.GrowthChartRequest{
+		Indicator: *indicator,
+		FromDay:   fromDay,
+		ToDay:     toDay,
+	})
 	if err != nil {
 		return err
 	}
-	recs, err := st.ListMeasurements(ctx)
-	if err != nil {
-		return err
-	}
-	ms := make([]growth.MeasurementPoint, 0, len(recs))
-	for _, r := range recs {
-		ms = append(ms, growth.MeasurementPoint{
-			EventID: r.EventID, OccurredAt: r.OccurredAt,
-			WeightG: r.Measurement.WeightG, LengthMM: r.Measurement.LengthMM,
-			HeadCircumferenceMM: r.Measurement.HeadCircumferenceMM,
-		})
-	}
-	sex := ""
-	if baby.Sex != nil {
-		sex = *baby.Sex
-	}
-	res := growth.BuildChart(*indicator, sex, baby.BirthAt, baby.GestationalAgeDays, cfg.Location, ms, *fromDay, *toDay)
 	out, _ := json.Marshal(res)
 	fmt.Println(string(out))
 	return nil
-}
-
-// applicableSuffixID renders the parent-facing Indonesian condition hint for
-// CLI human output, e.g. " (berlaku bila: heksavalen tersedia)", or "" when
-// the row has no applicable_if tags.
-func applicableSuffixID(tokens []string) string {
-	hint := applicability.Hint(tokens, "id")
-	if hint == "" {
-		return ""
-	}
-	return " (" + hint + ")"
 }
 
 // ---------------------------------------------------------------------------
@@ -836,22 +700,18 @@ func runImmunization(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(cfg)
+	svc, st, err := openService(cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	ctx := context.Background()
 
-	asOf := time.Now()
-	if *asOfRaw != "" {
-		t, err := time.ParseInLocation("2006-01-02", *asOfRaw, cfg.Location)
-		if err != nil {
-			return fmt.Errorf("--as-of must be YYYY-MM-DD: %w", err)
-		}
-		asOf = t
+	asOf, err := present.ParseAsOf(*asOfRaw, cfg.Location, time.Now())
+	if err != nil {
+		return fmt.Errorf("--as-of must be YYYY-MM-DD: %w", err)
 	}
-	res, err := st.GetImmunizationStatus(ctx, *schedule, *pack, asOf)
+	res, err := svc.GetImmunizationStatus(ctx, *schedule, *pack, asOf)
 	if err != nil {
 		return err
 	}
@@ -869,7 +729,7 @@ func runImmunization(args []string) error {
 		names := make([]string, 0, len(res.NextDue))
 		for _, d := range res.NextDue {
 			names = append(names, fmt.Sprintf("%s dosis %d (%s)%s",
-				d.VaccineCode, d.DoseNo, d.AgeLabel, applicableSuffixID(d.ApplicableIf)))
+				d.VaccineCode, d.DoseNo, d.AgeLabel, present.ApplicableSuffixID(d.ApplicableIf)))
 		}
 		fmt.Printf("jatuh tempo berikutnya %s: %s\n", res.NextDueDate, strings.Join(names, ", "))
 	}
@@ -880,7 +740,7 @@ func runImmunization(args []string) error {
 		for _, d := range res.Overdue {
 			line := fmt.Sprintf("  %s dosis %d — %s (jatuh tempo %s, rentang berakhir %s)",
 				d.VaccineCode, d.DoseNo, d.Status, d.DueDate, d.WindowEnd)
-			line += applicableSuffixID(d.ApplicableIf)
+			line += present.ApplicableSuffixID(d.ApplicableIf)
 			if d.CatchUp != nil {
 				line += fmt.Sprintf("; kejar dari %s", d.CatchUp.EarliestNextDate)
 			}
@@ -897,17 +757,6 @@ func runImmunization(args []string) error {
 // milestones
 // ---------------------------------------------------------------------------
 
-func parseAsOf(raw string, loc *time.Location) (time.Time, error) {
-	if strings.TrimSpace(raw) == "" {
-		return time.Now(), nil
-	}
-	t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(raw), loc)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("--as-of must be YYYY-MM-DD: %w", err)
-	}
-	return t, nil
-}
-
 func runMilestones(args []string) error {
 	fs := flag.NewFlagSet("milestones", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the full status result as JSON (for the dashboard)")
@@ -921,17 +770,17 @@ func runMilestones(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(cfg)
+	svc, st, err := openService(cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	ctx := context.Background()
-	asOf, err := parseAsOf(*asOfRaw, cfg.Location)
+	asOf, err := present.ParseAsOf(*asOfRaw, cfg.Location, time.Now())
 	if err != nil {
-		return err
+		return fmt.Errorf("--as-of must be YYYY-MM-DD: %w", err)
 	}
-	res, err := st.GetMilestoneStatus(ctx, asOf, *source, *pack, true)
+	res, err := svc.GetMilestoneStatus(ctx, asOf, *source, *pack, true)
 	if err != nil {
 		return err
 	}
@@ -976,7 +825,7 @@ func runMilestones(args []string) error {
 		}
 	}
 	printBucket("observed", "Terlihat")
-	printBucket("not_observed", capFirst(res.StatusTextID))
+	printBucket("not_observed", present.CapFirst(res.StatusTextID))
 	printBucket("upcoming", "Akan datang")
 	fmt.Println("Catatan:")
 	for _, n := range res.NotesID {
@@ -985,27 +834,9 @@ func runMilestones(args []string) error {
 	return nil
 }
 
-// capFirst upper-cases the first character of s, leaving the rest unchanged.
-func capFirst(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
-}
-
 // ---------------------------------------------------------------------------
 // checkups
 // ---------------------------------------------------------------------------
-
-// formatLocalAt renders an RFC3339 timestamp in the household timezone as a
-// readable local date-time, falling back to the raw value when parsing fails.
-func formatLocalAt(raw string, loc *time.Location) string {
-	t, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return raw
-	}
-	return t.In(loc).Format("2006-01-02 15:04")
-}
 
 func runCheckups(args []string) error {
 	fs := flag.NewFlagSet("checkups", flag.ContinueOnError)
@@ -1021,17 +852,17 @@ func runCheckups(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(cfg)
+	svc, st, err := openService(cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	ctx := context.Background()
-	asOf, err := parseAsOf(*asOfRaw, cfg.Location)
+	asOf, err := present.ParseAsOf(*asOfRaw, cfg.Location, time.Now())
 	if err != nil {
-		return err
+		return fmt.Errorf("--as-of must be YYYY-MM-DD: %w", err)
 	}
-	res, err := st.GetCheckupStatus(ctx, asOf, *source, *pack, *includeWeigh)
+	res, err := svc.GetCheckupStatus(ctx, asOf, *source, *pack, *includeWeigh)
 	if err != nil {
 		return err
 	}
@@ -1046,14 +877,14 @@ func runCheckups(args []string) error {
 	fmt.Printf("Kontrol per %s (lahir %s)\n", res.AsOf, res.BirthDate)
 	if res.Next != nil {
 		_, statusID := checkup.StatusText(res.Next.Status)
-		fmt.Printf("Berikutnya: %s — %s [%s]%s", res.Next.Code, res.Next.Title, statusID, applicableSuffixID(res.Next.ApplicableIf))
+		fmt.Printf("Berikutnya: %s — %s [%s]%s", res.Next.Code, res.Next.Title, statusID, present.ApplicableSuffixID(res.Next.ApplicableIf))
 		if res.Next.DueDate != "" {
 			fmt.Printf(" (tanggal %s)", res.Next.DueDate)
 		}
 		if res.Next.WindowStartAt != "" {
-			start := formatLocalAt(res.Next.WindowStartAt, cfg.Location)
+			start := present.FormatLocalAt(res.Next.WindowStartAt, cfg.Location)
 			if res.Next.WindowEndAt != "" {
-				fmt.Printf(" (rentang %s s.d. %s)", start, formatLocalAt(res.Next.WindowEndAt, cfg.Location))
+				fmt.Printf(" (rentang %s s.d. %s)", start, present.FormatLocalAt(res.Next.WindowEndAt, cfg.Location))
 			} else {
 				fmt.Printf(" (mulai %s)", start)
 			}
@@ -1066,17 +897,17 @@ func runCheckups(args []string) error {
 		if c.WindowEnd != "" || c.WindowEndAt != "" {
 			start, end := c.WindowStart, c.WindowEnd
 			if c.WindowStartAt != "" {
-				start = formatLocalAt(c.WindowStartAt, cfg.Location)
+				start = present.FormatLocalAt(c.WindowStartAt, cfg.Location)
 			}
 			if c.WindowEndAt != "" {
-				end = formatLocalAt(c.WindowEndAt, cfg.Location)
+				end = present.FormatLocalAt(c.WindowEndAt, cfg.Location)
 			}
 			line += fmt.Sprintf(" (rentang %s s.d. %s)", start, end)
 		}
 		if c.WindowSource == "tracker_convention" {
 			line += " (konvensi pelacak)"
 		}
-		line += applicableSuffixID(c.ApplicableIf)
+		line += present.ApplicableSuffixID(c.ApplicableIf)
 		fmt.Println(line)
 		if c.Recorded != nil {
 			fmt.Printf("      tercatat %s", c.Recorded.OccurredAt[:10])
@@ -1100,19 +931,6 @@ func runCheckups(args []string) error {
 // due
 // ---------------------------------------------------------------------------
 
-func dueDomainID(domain string) string {
-	switch domain {
-	case "checkup":
-		return "Kontrol"
-	case "immunization":
-		return "Imunisasi"
-	case "milestone":
-		return "Milestone"
-	default:
-		return domain
-	}
-}
-
 func runDue(args []string) error {
 	fs := flag.NewFlagSet("due", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the full timeline result as JSON")
@@ -1126,17 +944,17 @@ func runDue(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(cfg)
+	svc, st, err := openService(cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	ctx := context.Background()
-	asOf, err := parseAsOf(*asOfRaw, cfg.Location)
+	asOf, err := present.ParseAsOf(*asOfRaw, cfg.Location, time.Now())
 	if err != nil {
-		return err
+		return fmt.Errorf("--as-of must be YYYY-MM-DD: %w", err)
 	}
-	res, err := st.GetDueTimeline(ctx, asOf, *pack, *limit)
+	res, err := svc.GetDueTimeline(ctx, asOf, *pack, *limit)
 	if err != nil {
 		return err
 	}
@@ -1155,7 +973,7 @@ func runDue(args []string) error {
 		fmt.Println("Berikutnya: belum ada jadwal")
 	}
 	for _, it := range res.Items {
-		line := fmt.Sprintf("  %s [%s] %s — %s (%s)", it.DueDate, dueDomainID(it.Domain), it.Title, it.StatusTextID, it.Code)
+		line := fmt.Sprintf("  %s [%s] %s — %s (%s)", it.DueDate, present.DueDomainID(it.Domain), it.Title, it.StatusTextID, it.Code)
 		if it.PendingItems > 0 {
 			line += fmt.Sprintf(" — %d item", it.PendingItems)
 		}
@@ -1175,23 +993,6 @@ func runDue(args []string) error {
 // guidance
 // ---------------------------------------------------------------------------
 
-func guidanceTopicID(topic string) string {
-	switch topic {
-	case "feeding":
-		return "Pemberian makan"
-	case "sleep":
-		return "Tidur"
-	case "oral":
-		return "Kesehatan gigi"
-	case "iron":
-		return "Zat besi"
-	case "vitamin_d":
-		return "Vitamin D"
-	default:
-		return topic
-	}
-}
-
 func runGuidance(args []string) error {
 	fs := flag.NewFlagSet("guidance", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the full guidance result as JSON (for the dashboard)")
@@ -1205,17 +1006,17 @@ func runGuidance(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore(cfg)
+	svc, st, err := openService(cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	ctx := context.Background()
-	asOf, err := parseAsOf(*asOfRaw, cfg.Location)
+	asOf, err := present.ParseAsOf(*asOfRaw, cfg.Location, time.Now())
 	if err != nil {
-		return err
+		return fmt.Errorf("--as-of must be YYYY-MM-DD: %w", err)
 	}
-	res, err := st.GetGuidance(ctx, asOf, *source, *pack)
+	res, err := svc.GetGuidance(ctx, asOf, *source, *pack)
 	if err != nil {
 		return err
 	}
@@ -1229,9 +1030,9 @@ func runGuidance(args []string) error {
 	}
 	fmt.Printf("Panduan per %s — usia %d bulan\n", res.AsOf, res.AgeMonths)
 	for _, t := range res.Topics {
-		fmt.Printf("%s:\n", guidanceTopicID(t.Topic))
+		fmt.Printf("%s:\n", present.GuidanceTopicID(t.Topic))
 		for _, c := range t.Cards {
-			fmt.Printf("  - %s%s\n", c.TextID, applicableSuffixID(c.ApplicableIf))
+			fmt.Printf("  - %s%s\n", c.TextID, present.ApplicableSuffixID(c.ApplicableIf))
 			fmt.Printf("    Sumber: %s", c.Source.Title)
 			if c.Source.URL != "" {
 				fmt.Printf(" (%s)", c.Source.URL)

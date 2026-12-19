@@ -53,6 +53,15 @@ python3 -m py_compile scripts/smoke.py
 Keep PRs small and focused: one change with the test that proves it. Explain
 what changed and why in the commit body.
 
+### Service layer, tools and commands
+
+Adapters stay thin: a new MCP tool or CLI command adds a use-case method on
+`internal/service` with service-level tests against a fresh temp database, then
+wires `internal/mcpserver` or `cmd/newborn` to decode/parse input, verify the
+caller identity (MCP only), call the service and format output. Do not reach
+into `internal/store` from an adapter or duplicate status/business rules there;
+shared parsing and display labels belong in `internal/present`.
+
 ### Applied migrations are immutable
 
 Migrations under `internal/store/migrations/` are embedded in the binary,

@@ -162,6 +162,30 @@ trusted adapter overwrites identity on every call, and the tracker verifies the
 signature. A signed envelope for a non-parent resolves to `unauthorized_sender`,
 for reads as well as writes.
 
+### Service layer and module boundaries
+
+Every surface goes through one use-case layer, `internal/service`:
+
+```
+surface (internal/mcpserver, cmd/newborn, internal/httpapi)
+  -> parse input, verify caller identity, format output
+internal/service
+  -> one method per use case: recording, reads/exports, status, growth, ops
+pure rules packages (internal/{domain,age,immunization,milestone,checkup,
+                    guidance,growth,timeline,applicability})
+  -> validation and schedule/status computation, no DB or clock
+internal/store
+  -> SQLite, migrations, reference-pack resolution, audit trail
+reference data (seed/*.json, internal/growthdata)
+```
+
+Adapters call service methods rather than the store, and shared date/label
+formatting lives in `internal/present`; the MCP server keeps only caller
+identity verification and response envelopes. The service package files mirror
+the module boundaries: `record.go` (recording and corrections), `read.go`
+(summaries, queries, export, profile, parents), `status.go` (reference/pack
+status reads), `growth.go`, and `ops.go` (migrations, backups, verify).
+
 ---
 
 ## The tools
@@ -406,6 +430,8 @@ internal/checkup/           pure checkup window/status/evidence/next computation
 internal/guidance/          pure age-filtered guidance card selection (no I/O)
 internal/growth/            WHO LMS z-scores and chart series
 internal/identity/          HMAC envelope signing/verification
+internal/service/           single use-case layer over store + pure rules (shared by MCP and CLI)
+internal/present/           pure date parsing and display-label helpers shared by adapters
 internal/mcpserver/         MCP tools, schemas, auth wrapper, responses
 internal/backup/            VACUUM INTO snapshots, verification, pruning
 internal/httpapi/           loopback health endpoints (no data)
