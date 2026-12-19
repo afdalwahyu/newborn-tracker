@@ -13,7 +13,7 @@ see the README's "Deliberate non-goals" for what is out of scope.
 
 ## Development
 
-Go 1.25 (`go.mod` targets `go 1.25.14`). The service is pure Go with
+Go 1.27 (`go.mod` targets `go 1.27.5`). The service is pure Go with
 `CGO_ENABLED=0`; SQLite is `modernc.org/sqlite`, so there is no cgo, no database
 server, no cache and no Node toolchain.
 
@@ -31,11 +31,11 @@ over stdio and drives it as an MCP client. CI
 (`.github/workflows/ci.yml`) runs gofmt, `go vet ./...`,
 `GOMAXPROCS=2 go test ./...`, and a Docker image build.
 
-If Go 1.25 is not installed on the host, use the same toolchain the Dockerfile
+If Go 1.27 is not installed on the host, use the same toolchain the Dockerfile
 uses:
 
 ```bash
-docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.25-alpine \
+docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.27-alpine \
   sh -c 'files="$(gofmt -l .)"; [ -z "$files" ] || { echo "$files"; exit 1; };
          go vet ./... && GOMAXPROCS=2 go test ./...'
 ```

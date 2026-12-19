@@ -95,7 +95,7 @@ database.
    code already recorded cannot be deleted while that event exists. Guidance
    cards have no such reference.
 8. **Tests.** Run `go test ./...` (or `make test`; CI runs `gofmt -l .`,
-   `go vet ./...` and `go test ./...` on Go 1.25 with zoneinfo for
+   `go vet ./...` and `go test ./...` on Go 1.27 with zoneinfo for
    `Asia/Jakarta`). Existing tests pin schema version 9, the seeded row counts
    (159/138/96/12), `ref_source` = 16, the `sha256` convention (`sha256` is NULL on
    every source except `S_CDC`/`S_KPSP`) and the schedule/dose/catch-up counts;

@@ -144,7 +144,7 @@ source text.
 
 ## Tests run
 
-Inside `golang:1.25-alpine` with zoneinfo mounted:
+Inside `golang:1.27-alpine` with zoneinfo mounted:
 
 ```sh
 gofmt -l . && go vet ./... && go test -count=1 ./...

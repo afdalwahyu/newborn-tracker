@@ -3,7 +3,7 @@
 # The service is pure Go (modernc.org/sqlite = no cgo), so the runtime image needs
 # nothing but the binary, tzdata and a CA bundle for future outbound calls.
 
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 
 WORKDIR /src
 # Dependencies first so source edits do not bust the module cache layer.
