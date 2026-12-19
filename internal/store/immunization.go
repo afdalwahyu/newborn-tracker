@@ -188,10 +188,10 @@ func strPtrOrNil(v string) *string {
 }
 
 // GetImmunizationStatus computes the schedule status for the child at asOf.
-// scheduleID empty selects the default schedule. It uses the pure functions in
-// internal/immunization; the database only supplies reference rows and the
-// recorded immunisation events.
-func (s *Store) GetImmunizationStatus(ctx context.Context, scheduleID string, asOf time.Time) (StatusResult, error) {
+// An explicit scheduleID always wins. When it is empty the pack's immunization
+// member selects the schedule; pack=all (or no immunization member) means the
+// DB default schedule, since one schedule is evaluated at a time.
+func (s *Store) GetImmunizationStatus(ctx context.Context, scheduleID, pack string, asOf time.Time) (StatusResult, error) {
 	if asOf.IsZero() {
 		asOf = s.now()
 	}
@@ -202,6 +202,12 @@ func (s *Store) GetImmunizationStatus(ctx context.Context, scheduleID string, as
 		}
 		return StatusResult{}, err
 	}
+
+	resolved, err := s.resolveScheduleID(ctx, scheduleID, pack)
+	if err != nil {
+		return StatusResult{}, err
+	}
+	scheduleID = resolved
 
 	var sched immunization.ScheduleInfo
 	var (

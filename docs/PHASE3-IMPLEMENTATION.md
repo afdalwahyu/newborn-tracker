@@ -10,6 +10,14 @@ language review wording fixes, `bf_3_5d` hours 72/120, and `ref_guidance.conflic
 Migration `0009_phase3_conflict_note_text.sql` rewrites the Indonesian conflict
 notes on cards 9–12 in parent-facing wording, with no research-report phrasing.
 
+Note (schema 10, reference packs): the hard-coded `--source cdc|kpsp` filter and
+the merged checkup/guidance defaults described below as current behaviour were
+superseded by `0010_reference_packs.sql`. All four status surfaces now accept
+`pack` / `--pack` (omitted = active pack `indonesia_default`: `kpsp`,
+`buku_kia_2024`, guidance `*`) plus a per-domain `source`; `pack=all` reproduces
+the merged phase-3 output. The phase-3 narrative is kept as written for history;
+see `docs/REFERENCES.md` § Reference packs for the current contract.
+
 ## Seed and row counts
 
 | Table | Rows |

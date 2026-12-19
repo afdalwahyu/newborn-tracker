@@ -232,8 +232,8 @@ func TestMigratePopulatedV5AddsImmunization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 9 {
-		t.Fatalf("schema version = %d, want 9", ver)
+	if ver != 10 {
+		t.Fatalf("schema version = %d, want 10", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -253,6 +253,8 @@ func TestMigratePopulatedV5AddsImmunization(t *testing.T) {
 		{`SELECT COUNT(*) FROM ref_vaccine_dose WHERE schedule_id = 'idai_2027'`, 32},
 		{`SELECT COUNT(*) FROM ref_catchup_rule`, 9},
 		{`SELECT COUNT(*) FROM immunization`, 0},
+		{`SELECT COUNT(*) FROM ref_pack`, 1},
+		{`SELECT COUNT(*) FROM ref_pack_member`, 4},
 	} {
 		if got := countRows(t, db, tc.query); got != tc.want {
 			t.Errorf("%s = %d, want %d", tc.query, got, tc.want)
@@ -332,8 +334,8 @@ func TestMigratePopulatedV6AddsPhase3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 9 {
-		t.Fatalf("schema version = %d, want 9", ver)
+	if ver != 10 {
+		t.Fatalf("schema version = %d, want 10", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -356,6 +358,8 @@ func TestMigratePopulatedV6AddsPhase3(t *testing.T) {
 		{`SELECT COUNT(*) FROM ref_source`, 16},
 		{`SELECT COUNT(*) FROM milestone`, 0},
 		{`SELECT COUNT(*) FROM checkup`, 0},
+		{`SELECT COUNT(*) FROM ref_pack`, 1},
+		{`SELECT COUNT(*) FROM ref_pack_member`, 4},
 	} {
 		if got := countRows(t, db, tc.query); got != tc.want {
 			t.Errorf("%s = %d, want %d", tc.query, got, tc.want)
@@ -398,6 +402,136 @@ func TestMigratePopulatedV6AddsPhase3(t *testing.T) {
 	}
 	if cres.Event.Checkup == nil || cres.Event.Checkup.CheckupCode != "kemenkes_kn1" {
 		t.Fatalf("checkup not stored: %+v", cres.Event)
+	}
+}
+
+// buildV9 turns a populated v6 fixture into a populated v9 database by applying
+// migrations 0007-0009 the way the runner does (foreign keys off, then recorded
+// in schema_migrations), so 0010 can be tested on the real pre-pack shape.
+func buildV9(t *testing.T, path string) {
+	t.Helper()
+	buildV6(t, path)
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for i, name := range []string{"0007_milestones_checkups.sql", "0008_phase3_data_fixes.sql", "0009_phase3_conflict_note_text.sql"} {
+		b, err := os.ReadFile(filepath.Join("migrations", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if _, err := raw.Exec(string(b)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?,?,?)`,
+			7+i, name, "2026-11-22T00:00:00.000Z"); err != nil {
+			t.Fatalf("record schema_migrations %d: %v", 7+i, err)
+		}
+	}
+}
+
+// TestMigratePopulatedV9AddsReferencePacks is the migration test for 0010: on a
+// populated v9 database the pack tables are created and seeded, existing rows
+// are untouched, the foreign-key check is clean and a snapshot is written.
+func TestMigratePopulatedV9AddsReferencePacks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "v9.db")
+	buildV9(t, path)
+
+	snapDir := filepath.Join(dir, "backups")
+	st, err := store.Open(context.Background(), path, store.Options{
+		Location:                    jakarta,
+		Now:                         func() time.Time { return fixedNow },
+		PreMigrateSnapshotDir:       snapDir,
+		PreMigrateSnapshotRetention: 7,
+	})
+	if err != nil {
+		t.Fatalf("migrate populated v9: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	db := st.DB()
+	ver, err := st.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ver != 10 {
+		t.Fatalf("schema version = %d, want 10", ver)
+	}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{`SELECT COUNT(*) FROM events`, 2},
+		{`SELECT COUNT(*) FROM ref_milestone WHERE source_set = 'cdc2022'`, 159},
+		{`SELECT COUNT(*) FROM ref_milestone WHERE source_set = 'kpsp'`, 138},
+		{`SELECT COUNT(*) FROM ref_checkup`, 96},
+		{`SELECT COUNT(*) FROM ref_guidance`, 12},
+		{`SELECT COUNT(*) FROM ref_source`, 16},
+		{`SELECT COUNT(*) FROM ref_pack`, 1},
+		{`SELECT COUNT(*) FROM ref_pack_member`, 4},
+	} {
+		if got := countRows(t, db, tc.query); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.query, got, tc.want)
+		}
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign_key_check reported %d problem(s) after migration", n)
+	}
+
+	var label string
+	var isDefault int
+	if err := db.QueryRow(`SELECT label, is_default FROM ref_pack WHERE id = 'indonesia_default'`).Scan(&label, &isDefault); err != nil {
+		t.Fatalf("read seeded pack: %v", err)
+	}
+	if isDefault != 1 {
+		t.Errorf("indonesia_default is_default = %d, want 1", isDefault)
+	}
+	if label != "Indonesia — Kemenkes + KPSP + Buku KIA" {
+		t.Errorf("indonesia_default label = %q", label)
+	}
+	wantMembers := map[string]string{
+		"immunization": "kemenkes_2024_amended_2026",
+		"milestone":    "kpsp",
+		"checkup":      "buku_kia_2024",
+		"guidance":     "*",
+	}
+	rows, err := db.Query(`SELECT domain, ref_key FROM ref_pack_member WHERE pack_id = 'indonesia_default'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	gotMembers := map[string]string{}
+	for rows.Next() {
+		var domain, key string
+		if err := rows.Scan(&domain, &key); err != nil {
+			t.Fatal(err)
+		}
+		gotMembers[domain] = key
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for domain, want := range wantMembers {
+		if gotMembers[domain] != want {
+			t.Errorf("ref_pack_member[%s] = %q, want %q", domain, gotMembers[domain], want)
+		}
+	}
+
+	entries, err := os.ReadDir(snapDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if len(e.Name()) > 11 && e.Name()[:11] == "premigrate-" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no premigrate- snapshot in %s", snapDir)
 	}
 }
 

@@ -199,13 +199,22 @@ const recordImmunizationSchema = `{
   "additionalProperties": false
 }`
 
+// packProperty is shared by the four status tools so pack selection has one
+// vocabulary: omitted = active household pack; '<id>' = that pack; 'all' =
+// every seeded source merged.
+const packProperty = `"pack": {
+    "type": "string",
+    "description": "Reference pack to evaluate: omit for the active household pack (NEWBORN_PACK, else the seeded default such as indonesia_default); pass a pack id to select that pack; pass \"all\" to merge every seeded source. Overrides nothing else: an explicit schedule_id or source argument wins. Unknown pack ids are rejected with invalid_argument listing the valid packs."
+  }`
+
 const getImmunizationStatusSchema = `{
   "type": "object",
   "properties": {
     "schedule_id": {
       "type": "string",
-      "description": "Reference schedule to evaluate: kemenkes_2024_amended_2026 (default, national programme) or idai_2027 (IDAI comparison + optional vaccines). Omit for the default."
+      "description": "Reference schedule to evaluate: kemenkes_2024_amended_2026 (national programme) or idai_2027 (IDAI comparison + optional vaccines). Overrides pack. Omit to use the active reference pack's immunisation schedule (default: kemenkes_2024_amended_2026)."
     },
+    ` + packProperty + `,
     "as_of": {
       "type": "string",
       "description": "Local date to evaluate the schedule at, YYYY-MM-DD (or RFC3339). Omit for today."
@@ -279,9 +288,9 @@ const getMilestoneStatusSchema = `{
     },
     "source": {
       "type": "string",
-      "enum": ["cdc", "kpsp"],
-      "description": "Optional source filter: cdc (CDC 2022) or kpsp (KPSP). Omit for both."
+      "description": "Optional source_set filter: kpsp, cdc2022 (cdc is accepted as an alias), or all to merge every seeded source. Overrides pack. Omit to use the active reference pack."
     },
+    ` + packProperty + `,
     ` + identitySchema + `
   },
   "additionalProperties": false
@@ -329,6 +338,11 @@ const getCheckupStatusSchema = `{
       "default": false,
       "description": "Include the 60 monthly weighing rows and allow a weigh row to be chosen as next. Default false."
     },
+    "source": {
+      "type": "string",
+      "description": "Optional source_set filter: buku_kia_2024, bright_futures_2025 (any seeded source_set), or all to merge every seeded source. Overrides pack. Omit to use the active reference pack."
+    },
+    ` + packProperty + `,
     ` + identitySchema + `
   },
   "additionalProperties": false
@@ -341,6 +355,11 @@ const getGuidanceSchema = `{
       "type": "string",
       "description": "Local date YYYY-MM-DD to select guidance cards for (or RFC3339). Omit for today."
     },
+    "source": {
+      "type": "string",
+      "description": "Optional ref_source id filter (e.g. S_WHO_IYCF, S_AAP_SLEEP) or all for every source. Overrides pack. Omit to use the active reference pack."
+    },
+    ` + packProperty + `,
     ` + identitySchema + `
   },
   "additionalProperties": false
@@ -527,7 +546,7 @@ Use indicator weight (default), length, head or bmi. The child's sex must be rec
 
 	descImmunizationStatus = `Return the child's immunisation schedule status at a local date: for every dose, its due_date, window_end, status (given | due | overdue | not_yet_due | optional | missed), given event details and catch-up hint; plus next_due, the overdue list and the optional-vaccine list.
 
-- Default schedule is the national Kemenkes programme (kemenkes_2024_amended_2026); pass schedule_id="idai_2027" for the IDAI comparison and optional vaccines. Never assume a US CDC schedule.
+- Default schedule follows the active reference pack (the seeded default indonesia_default gives kemenkes_2024_amended_2026); pass schedule_id="idai_2027" for the IDAI comparison and optional vaccines, or pack="<id>" / pack="all" to choose another pack; schedule_id always wins over pack. Never assume a US CDC schedule.
 - Dates are calendar-based from the local birth date; optional vaccines are listed separately and never mixed into the due list.
 - A late dose carries a catch_up object (minimum interval, maximum age, basis, earliest_next_date) and the rule is continue, never restart. When no official catch-up rule exists the hint is omitted rather than invented.
 - This reports the schedule position only; it does not decide whether a vaccine is medically appropriate for this child.`
@@ -543,7 +562,7 @@ Use indicator weight (default), length, head or bmi. The child's sex must be rec
 - not_observed means "belum terlihat — sampaikan saat kontrol berikutnya" (not yet seen — mention at the next checkup). The status key and label are descriptive: never relabel it as delayed, never compute a percentage score, and never present this as a diagnosis. Official source text (such as KPSP "Penyimpangan") is kept verbatim.
 - Age bands use chronological age in completed calendar months. For a preterm birth (GA < 37w0d) under 24 months chronological, a labelled corrected age is included as a secondary field.
 - include_upcoming (default true) surfaces the next band's items only when that band is within the upcoming window (30 days).
-- source (optional) filters to cdc (CDC 2022) or kpsp (KPSP); omit it for both.`
+- source (optional) filters to any seeded source_set (kpsp, cdc2022; cdc is accepted as an alias for cdc2022) or all; pack (optional) selects a reference pack. Omitted uses the active household pack (the seeded default indonesia_default returns kpsp only); pack="all" merges every seeded source (KPSP + CDC 2022). Unknown pack or source values return invalid_argument listing the valid values.`
 
 	descRecordCheckup = `Record ONE checkup or scheduled item (KN1-KN3, SHK, Bright Futures visit, KPSP screening, vitamin A, deworming, monthly weighing) that the parent says happened. checkup_code and occurred_at are required; occurred_at has no date-only shortcut — use a local datetime like "2026-11-22 09:00" if the clock was not reported, and say so in note.
 
@@ -555,10 +574,12 @@ Use indicator weight (default), length, head or bmi. The child's sex must be rec
 - done comes only from a recorded checkup event. Evidence events are listed separately and never complete a checkup.
 - A closed window with no record is not_recorded ("tidak ada catatan; bila sudah dilakukan, catat") — never done and never silently overdue.
 - Hour-based source windows apply only to buku_kia_2024 rows. Bright Futures visits and derived screening rows carry window_source "tracker_convention": due at the visit age and open until the next scheduled item (bf_3_5d is due at birth+72h and stays tracker_convention; the last KPSP band closes at 66 months; bf_5y closes at the 6-year visit, 72 months). That split is the tracker's convention, not AAP's.
-- include_weigh (default false) includes the 60 monthly weighing rows and allows a weigh row to be selected as next. next is the earliest window_open/due/upcoming item, else the earliest not_recorded row.`
+- include_weigh (default false) includes the 60 monthly weighing rows and allows a weigh row to be selected as next. next is the earliest window_open/due/upcoming item, else the earliest not_recorded row.
+- source (optional) filters to one seeded source_set (buku_kia_2024, bright_futures_2025) or all; pack (optional) selects a reference pack. Omitted uses the active household pack (the seeded default indonesia_default returns buku_kia_2024 only); pack="all" merges every seeded source (Buku KIA + Bright Futures). Unknown pack or source values return invalid_argument listing the valid values.`
 
 	descGuidance = `Return the age-matched parent guidance cards (feeding, sleep, oral, iron, vitamin_d) for the child's completed calendar months at a local date. Several cards may match one topic (for example safe sleep has two). Each card carries the Indonesian text, source line with title and URL, and where professional and national-programme guidance differ, conflict_note (English) and conflict_note_id (Indonesian; prefer it in Indonesian replies).
 
 - Cards are general parent information from the cited sources, not a diagnosis or prescription. Present conflict_note/conflict_note_id neutrally if asked about supplements.
-- Age filtering is half-open [age_min_months, age_max_months); an open-ended card has no max.`
+- Age filtering is half-open [age_min_months, age_max_months); an open-ended card has no max.
+- source (optional) filters to one ref_source id (for example S_WHO_IYCF, S_AAP_SLEEP) or all; pack (optional) selects a reference pack. Omitted uses the active household pack; the seeded default pack's guidance member is '*', so every seeded source is eligible unless narrowed. Unknown pack or source values return invalid_argument listing the valid values.`
 )

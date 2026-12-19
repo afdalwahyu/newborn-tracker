@@ -63,8 +63,9 @@ func New(opt Options) *Server {
 				"record_diaper, record_measurement, record_immunization, record_milestone and record_checkup to store what a parent reports, "+
 				"get_daily_summary and query_events to read records back, correct_event to amend a record with an audit trail, get_baby_profile for "+
 				"profile facts, assess_growth/get_growth_chart for WHO growth position, get_immunization_status for the "+
-				"Indonesian (Kemenkes default, IDAI comparison) immunisation schedule, get_milestone_status for the CDC 2022/KPSP milestone "+
+				"immunisation schedule, get_milestone_status for the developmental milestone "+
 				"checklist, get_checkup_status for the visit/checkup schedule, and get_guidance for age-matched parent guidance cards. "+
+				"Every status tool takes an optional pack argument: omit it for the active household reference pack, name a pack id to select another pack, or pass pack=\"all\" to merge every seeded source. "+
 				"Status keys are descriptive and the notes quote the non-diagnostic guidance, while official source terms are kept verbatim: not_observed means 'belum terlihat — sampaikan saat kontrol berikutnya', and a closed "+
 				"window with no record is not_recorded, never done and never silently overdue. Never invent clinical thresholds or judge feeding adequacy: "+
 				"record and report, and refer questions about intake or output to the family's paediatric team."),

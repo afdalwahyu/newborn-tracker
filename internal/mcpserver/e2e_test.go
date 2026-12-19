@@ -65,6 +65,7 @@ func serverEnv(t *testing.T) []string {
 		"NEWBORN_PARENTS="+`[{"wa_id":"628111@s.whatsapp.net","display_name":"Parent One","role":"father"},`+
 			`{"wa_id":"628222@s.whatsapp.net","display_name":"Parent Two","role":"mother"}]`,
 		"NEWBORN_LOG_LEVEL=error",
+		"NEWBORN_PACK=",
 	)
 }
 
@@ -694,15 +695,34 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 		t.Fatal("identical milestone retry created a second row")
 	}
 
+	// Default (active indonesia_default pack) milestone status is KPSP only:
+	// the CDC observation recorded above is not part of the packet.
 	status := dataOf(t, call(t, c, "get_milestone_status", map[string]any{
-		"as_of": "2026-12-18", "_identity": who,
+		"as_of": "2027-02-18", "_identity": who,
 	}))
-	if status["counts"].(map[string]any)["observed"].(float64) < 1 {
-		t.Fatalf("expected observed count >= 1: %#v", status["counts"])
+	if obs := status["counts"].(map[string]any)["observed"].(float64); obs != 0 {
+		t.Errorf("default milestone pack picked up the CDC observation: %v", obs)
 	}
+	milestoneItems := status["items"].([]any)
+	if len(milestoneItems) != 10 {
+		t.Errorf("default milestone items = %d, want 10 (kpsp 3-month band)", len(milestoneItems))
+	}
+	for _, raw := range milestoneItems {
+		if ss := raw.(map[string]any)["source_set"]; ss != "kpsp" {
+			t.Errorf("default milestone pack leaked source_set %v", ss)
+		}
+	}
+
+	// Explicit source=cdc (alias for cdc2022) surfaces the CDC observation.
+	cdcStatus := dataOf(t, call(t, c, "get_milestone_status", map[string]any{
+		"as_of": "2027-02-18", "source": "cdc", "_identity": who,
+	}))
 	foundObserved := false
-	for _, raw := range status["items"].([]any) {
+	for _, raw := range cdcStatus["items"].([]any) {
 		it := raw.(map[string]any)
+		if it["source_set"] != "cdc2022" {
+			t.Errorf("source=cdc leaked source_set %v", it["source_set"])
+		}
 		if it["code"] == "cdc:02m:01" {
 			foundObserved = it["status"] == "observed"
 			if it["text_orig"] == "" || it["text_id"] == nil {
@@ -711,7 +731,22 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 		}
 	}
 	if !foundObserved {
-		t.Fatal("cdc:02m:01 not observed in status")
+		t.Fatal("cdc:02m:01 not observed in source=cdc status")
+	}
+
+	// pack=all merges every seeded milestone source set.
+	allStatus := dataOf(t, call(t, c, "get_milestone_status", map[string]any{
+		"as_of": "2027-02-18", "pack": "all", "_identity": who,
+	}))
+	msSets := map[string]bool{}
+	for _, raw := range allStatus["items"].([]any) {
+		msSets[raw.(map[string]any)["source_set"].(string)] = true
+	}
+	if !msSets["cdc2022"] || !msSets["kpsp"] {
+		t.Fatalf("pack=all milestone sets = %v, want cdc2022 and kpsp", msSets)
+	}
+	if obs := allStatus["counts"].(map[string]any)["observed"].(float64); obs < 1 {
+		t.Errorf("pack=all observed = %v, want the CDC observation included", obs)
 	}
 
 	chkArgs := map[string]any{
@@ -725,27 +760,49 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 	if chkEv["kind"] != "checkup" || chkEv["checkup"].(map[string]any)["checkup_code"] != "kemenkes_kn1" {
 		t.Fatalf("checkup detail wrong: %#v", chkEv)
 	}
+
+	// Default (active pack) checkup status is Buku KIA 2024 only.
 	chkStatus := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
 		"as_of": "2026-12-18", "_identity": who,
 	}))
+	if rows := chkStatus["checkups"].([]any); len(rows) != 21 {
+		t.Errorf("default checkup rows = %d, want 21 (buku_kia_2024)", len(rows))
+	}
 	foundDone := false
 	for _, raw := range chkStatus["checkups"].([]any) {
 		row := raw.(map[string]any)
+		if row["source_set"] != "buku_kia_2024" {
+			t.Errorf("default checkup pack leaked source_set %v (%v)", row["source_set"], row["code"])
+		}
 		if row["code"] == "kemenkes_kn1" {
 			foundDone = row["status"] == "done"
-		}
-		if row["source_set"] == "bright_futures_2025" && row["window_source"] != "tracker_convention" {
-			t.Errorf("BF row %v window_source = %v", row["code"], row["window_source"])
-		}
-		switch row["code"] {
-		case "kemenkes_kn1":
-			if row["status"] == "done" {
-				foundDone = true
-			}
 			if row["window_start_at"] != "2026-11-19T03:40:00+07:00" || row["window_end_at"] != "2026-11-20T21:40:00+07:00" {
 				t.Errorf("KN1 window instants = %v / %v", row["window_start_at"], row["window_end_at"])
 			}
-		case "bf_3_5d":
+		}
+	}
+	if !foundDone {
+		t.Fatal("kemenkes_kn1 not done after record")
+	}
+
+	// pack=all includes Bright Futures rows and the tracker-convention windows.
+	chkAll := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
+		"as_of": "2026-12-18", "pack": "all", "_identity": who,
+	}))
+	if rows := chkAll["checkups"].([]any); len(rows) != 36 {
+		t.Errorf("pack=all checkup rows = %d, want 36", len(rows))
+	}
+	foundBF, foundBF35 := false, false
+	for _, raw := range chkAll["checkups"].([]any) {
+		row := raw.(map[string]any)
+		if row["source_set"] == "bright_futures_2025" {
+			foundBF = true
+			if row["window_source"] != "tracker_convention" {
+				t.Errorf("BF row %v window_source = %v", row["code"], row["window_source"])
+			}
+		}
+		if row["code"] == "bf_3_5d" {
+			foundBF35 = true
 			if row["window_source"] != "tracker_convention" || row["due_date"] != "2026-11-21" || row["window_start"] != "2026-11-21" {
 				t.Errorf("bf_3_5d = due %v window_start %v source %v, want 2026-11-21 tracker_convention",
 					row["due_date"], row["window_start"], row["window_source"])
@@ -755,19 +812,34 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 			}
 		}
 	}
-	if !foundDone {
-		t.Fatal("kemenkes_kn1 not done after record")
+	if !foundBF || !foundBF35 {
+		t.Fatalf("pack=all checkups missing Bright Futures rows: bf=%v bf_3_5d=%v", foundBF, foundBF35)
 	}
 
-	// At birth the newborn visit is next; bf_3_5d becomes due on day 3.
+	// Explicit source filter narrows to one source_set.
+	bfStatus := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
+		"as_of": "2026-12-18", "source": "bright_futures_2025", "_identity": who,
+	}))
+	if rows := bfStatus["checkups"].([]any); len(rows) != 15 {
+		t.Errorf("source=bright_futures_2025 rows = %d, want 15", len(rows))
+	}
+	for _, raw := range bfStatus["checkups"].([]any) {
+		if ss := raw.(map[string]any)["source_set"]; ss != "bright_futures_2025" {
+			t.Errorf("source=bright_futures_2025 leaked %v", ss)
+		}
+	}
+
+	// At birth the next open item under the default Buku KIA pack is SHK
+	// (KN1 was already recorded above); bf_3_5d becomes due on day 3 when the
+	// merged pack is requested.
 	birthStatus := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
 		"as_of": "2026-11-18", "_identity": who,
 	}))
-	if next, ok := birthStatus["next"].(map[string]any); !ok || next["code"] != "bf_newborn" {
-		t.Errorf("next at birth = %v, want bf_newborn", birthStatus["next"])
+	if next, ok := birthStatus["next"].(map[string]any); !ok || next["code"] != "kemenkes_shk" || next["source_set"] != "buku_kia_2024" {
+		t.Errorf("next at birth under default pack = %v, want kemenkes_shk (buku_kia_2024)", birthStatus["next"])
 	}
 	day3 := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
-		"as_of": "2026-11-21", "_identity": who,
+		"as_of": "2026-11-21", "pack": "all", "_identity": who,
 	}))
 	bf35Found := false
 	for _, raw := range day3["checkups"].([]any) {
@@ -781,9 +853,10 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 		}
 	}
 	if !bf35Found {
-		t.Fatal("bf_3_5d not in day-3 checkups")
+		t.Fatal("bf_3_5d not in day-3 pack=all checkups")
 	}
 
+	// Guidance: default pack member is '*', so the same cards as pack=all.
 	g := dataOf(t, call(t, c, "get_guidance", map[string]any{
 		"as_of": "2026-12-18", "_identity": who,
 	}))
@@ -802,6 +875,28 @@ func TestMilestoneCheckupGuidanceTools(t *testing.T) {
 	}
 	if sleepCards != 2 {
 		t.Errorf("sleep cards at 1 month = %d, want 2", sleepCards)
+	}
+	gAll := dataOf(t, call(t, c, "get_guidance", map[string]any{
+		"as_of": "2026-12-18", "pack": "all", "_identity": who,
+	}))
+	if len(gAll["cards"].([]any)) != len(g["cards"].([]any)) {
+		t.Errorf("guidance pack=all cards = %d, default = %d; '*' should equal all",
+			len(gAll["cards"].([]any)), len(g["cards"].([]any)))
+	}
+
+	// Explicit source narrows the guidance cards to that ref_source.
+	gSleep := dataOf(t, call(t, c, "get_guidance", map[string]any{
+		"as_of": "2026-12-18", "source": "S_AAP_SLEEP", "_identity": who,
+	}))
+	if cards := gSleep["cards"].([]any); len(cards) != 2 {
+		t.Errorf("source=S_AAP_SLEEP cards = %d, want 2", len(cards))
+	} else {
+		for _, raw := range cards {
+			card := raw.(map[string]any)
+			if card["source"].(map[string]any)["id"] != "S_AAP_SLEEP" {
+				t.Errorf("source=S_AAP_SLEEP leaked %v", card["source"])
+			}
+		}
 	}
 }
 
@@ -995,5 +1090,172 @@ func TestGrowthChartRefusesWithoutSex(t *testing.T) {
 	}
 	if reason, _ := chart["reason"].(string); reason == "" {
 		t.Error("no reason given for unavailable chart")
+	}
+}
+
+// Reference pack selection is first-class on all four status tools: omitted
+// returns the active pack only, pack=all reproduces the merged output, an
+// explicit source/schedule wins over pack, and unknown values are rejected as
+// invalid_argument with the valid values listed.
+func TestReferencePacksAcrossStatusTools(t *testing.T) {
+	seedProfile(t)
+	c := newClient(t)
+	who := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-PACK1")
+	asOf := "2026-12-18"
+
+	// Omitted pack = active indonesia_default per tool.
+	ms := dataOf(t, call(t, c, "get_milestone_status", map[string]any{
+		"as_of": "2027-02-18", "_identity": who,
+	}))
+	if len(ms["items"].([]any)) == 0 {
+		t.Fatal("default milestone pack returned no items at 3 months")
+	}
+	for _, raw := range ms["items"].([]any) {
+		if ss := raw.(map[string]any)["source_set"]; ss != "kpsp" {
+			t.Fatalf("default milestone pack leaked source_set %v", ss)
+		}
+	}
+	ck := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
+		"as_of": asOf, "_identity": who,
+	}))
+	for _, raw := range ck["checkups"].([]any) {
+		if ss := raw.(map[string]any)["source_set"]; ss != "buku_kia_2024" {
+			t.Fatalf("default checkup pack leaked source_set %v", ss)
+		}
+	}
+	imm := dataOf(t, call(t, c, "get_immunization_status", map[string]any{
+		"as_of": asOf, "_identity": who,
+	}))
+	if sched := imm["schedule"].(map[string]any); sched["id"] != "kemenkes_2024_amended_2026" {
+		t.Fatalf("default immunization schedule = %v", sched["id"])
+	}
+	g := dataOf(t, call(t, c, "get_guidance", map[string]any{
+		"as_of": asOf, "_identity": who,
+	}))
+	if len(g["cards"].([]any)) != 5 {
+		t.Fatalf("default guidance cards at 1 month = %d, want 5", len(g["cards"].([]any)))
+	}
+
+	// pack=all merges every seeded source (guidance '*' already is every source).
+	msAll := dataOf(t, call(t, c, "get_milestone_status", map[string]any{
+		"as_of": "2027-02-18", "pack": "all", "_identity": who,
+	}))
+	msSets := map[string]bool{}
+	for _, raw := range msAll["items"].([]any) {
+		msSets[raw.(map[string]any)["source_set"].(string)] = true
+	}
+	if !msSets["cdc2022"] || !msSets["kpsp"] {
+		t.Fatalf("pack=all milestone sets = %v, want cdc2022 and kpsp", msSets)
+	}
+	ckAll := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
+		"as_of": asOf, "pack": "all", "_identity": who,
+	}))
+	ckSets := map[string]bool{}
+	for _, raw := range ckAll["checkups"].([]any) {
+		ckSets[raw.(map[string]any)["source_set"].(string)] = true
+	}
+	if !ckSets["buku_kia_2024"] || !ckSets["bright_futures_2025"] {
+		t.Fatalf("pack=all checkup sets = %v, want buku_kia_2024 and bright_futures_2025", ckSets)
+	}
+	immAll := dataOf(t, call(t, c, "get_immunization_status", map[string]any{
+		"as_of": asOf, "pack": "all", "_identity": who,
+	}))
+	if sched := immAll["schedule"].(map[string]any); sched["id"] != "kemenkes_2024_amended_2026" {
+		t.Fatalf("pack=all immunization schedule = %v, want the default kemenkes_2024_amended_2026", sched["id"])
+	}
+
+	// Explicit domain arguments win over pack.
+	msExplicit := dataOf(t, call(t, c, "get_milestone_status", map[string]any{
+		"as_of": "2027-02-18", "pack": "all", "source": "kpsp", "_identity": who,
+	}))
+	if len(msExplicit["items"].([]any)) == 0 {
+		t.Fatal("explicit source=kpsp over pack returned no items")
+	}
+	for _, raw := range msExplicit["items"].([]any) {
+		if ss := raw.(map[string]any)["source_set"]; ss != "kpsp" {
+			t.Fatalf("explicit source over pack leaked %v", ss)
+		}
+	}
+	ckExplicit := dataOf(t, call(t, c, "get_checkup_status", map[string]any{
+		"as_of": asOf, "pack": "all", "source": "buku_kia_2024", "_identity": who,
+	}))
+	for _, raw := range ckExplicit["checkups"].([]any) {
+		if ss := raw.(map[string]any)["source_set"]; ss != "buku_kia_2024" {
+			t.Fatalf("explicit checkup source over pack leaked %v", ss)
+		}
+	}
+	gExplicit := dataOf(t, call(t, c, "get_guidance", map[string]any{
+		"as_of": asOf, "pack": "all", "source": "S_WHO_IYCF", "_identity": who,
+	}))
+	for _, raw := range gExplicit["cards"].([]any) {
+		if id := raw.(map[string]any)["source"].(map[string]any)["id"]; id != "S_WHO_IYCF" {
+			t.Fatalf("explicit guidance source over pack leaked %v", id)
+		}
+	}
+	immExplicit := dataOf(t, call(t, c, "get_immunization_status", map[string]any{
+		"as_of": asOf, "pack": "all", "schedule_id": "idai_2027", "_identity": who,
+	}))
+	if sched := immExplicit["schedule"].(map[string]any); sched["id"] != "idai_2027" {
+		t.Fatalf("explicit schedule over pack = %v, want idai_2027", sched["id"])
+	}
+
+	// Unknown pack is invalid_argument on every status tool.
+	for _, tool := range []string{"get_immunization_status", "get_milestone_status", "get_checkup_status", "get_guidance"} {
+		res := call(t, c, tool, map[string]any{"pack": "does_not_exist", "_identity": who})
+		e := errorOf(t, res)
+		if e["code"] != "invalid_argument" || e["field"] != "pack" {
+			t.Errorf("%s unknown pack = %#v, want invalid_argument/pack", tool, e)
+			continue
+		}
+		msg, _ := e["message"].(string)
+		if !strings.Contains(msg, "does_not_exist") || !strings.Contains(msg, "indonesia_default") {
+			t.Errorf("%s unknown pack message = %q, want the requested pack and valid ids", tool, msg)
+		}
+	}
+
+	// Unknown source is invalid_argument with the valid values listed.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"get_milestone_status", map[string]any{"source": "bogus"}, "cdc2022"},
+		{"get_checkup_status", map[string]any{"source": "bogus"}, "bright_futures_2025"},
+		{"get_guidance", map[string]any{"source": "S_BOGUS"}, "S_WHO_IYCF"},
+	} {
+		tc.args["_identity"] = who
+		e := errorOf(t, call(t, c, tc.tool, tc.args))
+		if e["code"] != "invalid_argument" || e["field"] != "source" {
+			t.Errorf("%s bad source = %#v, want invalid_argument/source", tc.tool, e)
+			continue
+		}
+		if msg, _ := e["message"].(string); !strings.Contains(msg, tc.want) {
+			t.Errorf("%s bad source message = %q, want it to list %s", tc.tool, msg, tc.want)
+		}
+	}
+}
+
+// NEWBORN_PACK selects the active pack; a bad value fails clearly on an
+// omitted-pack call instead of silently merging every source.
+func TestReferencePackEnvSelectsActivePack(t *testing.T) {
+	env := append(serverEnv(t), "NEWBORN_PACK=does_not_exist")
+	seedProfileWithEnv(t, env)
+	c := newClientWithEnv(t, env)
+	who := envelope("628111@s.whatsapp.net", "Parent One", "dm-1", "dm", "MSG-PACKENV")
+
+	e := errorOf(t, call(t, c, "get_milestone_status", map[string]any{"_identity": who}))
+	if e["code"] != "invalid_argument" || e["field"] != "pack" {
+		t.Fatalf("omitted pack with NEWBORN_PACK=does_not_exist = %#v, want invalid_argument/pack", e)
+	}
+	if msg, _ := e["message"].(string); !strings.Contains(msg, "does_not_exist") {
+		t.Errorf("message = %q, want it to name the bad pack", msg)
+	}
+
+	// An explicit source still works even when the configured pack is broken.
+	kpsp := dataOf(t, call(t, c, "get_milestone_status", map[string]any{
+		"source": "kpsp", "as_of": "2027-02-18", "_identity": who,
+	}))
+	if len(kpsp["items"].([]any)) != 10 {
+		t.Errorf("explicit source with bad configured pack returned %d items, want 10", len(kpsp["items"].([]any)))
 	}
 }

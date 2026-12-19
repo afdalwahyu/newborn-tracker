@@ -48,6 +48,10 @@ type Store struct {
 
 	preMigrateDir       string
 	preMigrateRetention int
+
+	// referencePack is the configured active pack (NEWBORN_PACK). Empty falls
+	// back to the pack seeded with ref_pack.is_default = 1.
+	referencePack string
 }
 
 // Options tune behaviour that depends on policy rather than schema.
@@ -61,6 +65,9 @@ type Options struct {
 	// snapshot fails the migration does not run.
 	PreMigrateSnapshotDir       string
 	PreMigrateSnapshotRetention int
+	// ReferencePack is the active reference pack when a status call omits its
+	// pack argument. Empty uses the seeded default pack (is_default = 1).
+	ReferencePack string
 }
 
 // Open opens (and migrates) the database at path.
@@ -103,6 +110,7 @@ func Open(ctx context.Context, path string, opt Options) (*Store, error) {
 		futureTolerance:     opt.FutureTolerance,
 		preMigrateDir:       opt.PreMigrateSnapshotDir,
 		preMigrateRetention: opt.PreMigrateSnapshotRetention,
+		referencePack:       strings.TrimSpace(opt.ReferencePack),
 	}
 	if err := s.Migrate(ctx); err != nil {
 		db.Close()

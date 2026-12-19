@@ -35,27 +35,38 @@ clinician.
 
 ### Outside Indonesia
 
-There is no country setting, and every seeded schedule is returned for every
-child unless the call filters it.
+The active reference pack is set with `NEWBORN_PACK` (empty = the seeded
+`indonesia_default` pack: Kemenkes immunisation, KPSP milestones, Buku KIA 2024
+checkups, guidance from every seeded source). Every status tool also takes
+`pack=<id>` for one call and `pack=all` to merge every seeded source; `source`
+(or `schedule_id`) narrows one domain and wins over `pack`. Unknown values return
+`invalid_argument` listing the valid values.
 
-* **Immunisation** — Kemenkes (`kemenkes_2024_amended_2026`) is the default
-  schedule and IDAI 2027 is the comparison; pick one with `schedule_id` on
-  `get_immunization_status` or `--schedule` on the CLI.
-* **Milestones** — KPSP (Indonesian original) and CDC 2022 (English, plus an
-  Indonesian translation) are both seeded; `source=cdc|kpsp` narrows the
-  checklist, omit it for both, and no other source value is accepted.
-* **Checkups** — Buku KIA 2024 and Bright Futures 2025 rows come back together;
-  there is no source filter (`include_weigh` only adds the 60 weighing rows).
-* **Guidance** — 12 cards drawn from WHO/UNICEF, AAP and IDAI sources, selected
-  by age alone; no source filter.
+* **Immunisation** — the active pack selects the schedule
+  (`indonesia_default` → `kemenkes_2024_amended_2026`); `schedule_id` on
+  `get_immunization_status` or `--schedule` on the CLI picks `idai_2027` or any
+  seeded schedule. `pack=all` means the DB default schedule, because one
+  schedule is evaluated at a time.
+* **Milestones** — the default pack returns KPSP only; `source` accepts any
+  seeded `source_set` (`kpsp`, `cdc2022`, alias `cdc`) or `all`, and `pack=all`
+  returns KPSP + CDC 2022 merged.
+* **Checkups** — the default pack returns Buku KIA 2024 only; `source` accepts
+  any seeded `source_set` (`buku_kia_2024`, `bright_futures_2025`) or `all`, and
+  `pack=all` merges Buku KIA + Bright Futures. `include_weigh` adds the 60
+  weighing rows.
+* **Guidance** — the default pack's guidance member is `*`, so all 12 cards from
+  WHO/UNICEF, AAP and IDAI are eligible by age; `source=<ref_source_id>` (or
+  `all`) narrows, and a pack can name specific sources.
 * **Growth** — WHO Child Growth Standards tables embedded in the binary, not
   Indonesia-specific.
 
-To use another country's schedule, add `ref_source` rows and reference rows in a
-new migration (e.g. `0010_…sql`; applied migrations are immutable). The seeded
-checkup and guidance rows still appear until a migration removes them, and
-existing tests pin the seeded counts and schema version. Steps and table
-requirements: [docs/REFERENCES.md](docs/REFERENCES.md#using-another-countrys-schedule).
+To use another country's schedule, add `ref_source` rows, reference rows and a
+`ref_pack` (with its `ref_pack_member` rows) in a new migration (e.g.
+`0011_…sql`; applied migrations are immutable), then set `NEWBORN_PACK` or pass
+`pack=<id>` per call. The seeded rows stay in the database and `pack=all` still
+returns them; existing tests pin the seeded counts and schema version. Steps,
+the pack tables and a worked example:
+[docs/REFERENCES.md](docs/REFERENCES.md#reference-packs).
 
 ---
 
@@ -156,7 +167,7 @@ for reads as well as writes.
 | `get_checkup_status` | Checkup windows, status, source line, next item, evidence |
 | `get_guidance` | Age-matched parent guidance cards with source lines |
 
-Milestones/checkups/guidance (schema 9): the reference seed is CDC 2022
+Milestones/checkups/guidance (schema 10, reference packs): the reference seed is CDC 2022
 (159 items), KPSP Permenkes 66/2014 (138 items; the 42- and 48-month forms print
 9 each), Bright Futures 2025 + Buku KIA 2024 (96 checkup rows) and 12 guidance
 cards in 5 topics. Status keys and labels are descriptive: `not_observed` is
@@ -172,8 +183,10 @@ timestamps alongside the date-only bounds). Status wording avoids diagnostic
 claims in the tracker's own labels and notes, while official source terms (KPSP
 "Penyimpangan", the Permenkes title) are kept verbatim from the cited documents.
 CLI: `newborn milestones [--json]
-[--as-of] [--source cdc|kpsp]`, `newborn checkups [--json] [--as-of]
-[--include-weigh]`, `newborn guidance [--json] [--as-of]`. CLI human output is
+[--as-of] [--pack id|all] [--source source_set|all]`, `newborn checkups [--json]
+[--as-of] [--include-weigh] [--pack id|all] [--source source_set|all]`, `newborn
+guidance [--json] [--as-of] [--pack id|all] [--source ref_source_id|all]`; the
+default is the active pack (`NEWBORN_PACK`, else `indonesia_default`). CLI human output is
 Indonesian and prints the Indonesian translations the payload already carries
 (`notes_id`, `status_text_id`); the English `notes`/`status_text` stay the
 JSON/MCP default. Tracker-authored wording lives in one place as bilingual pairs
@@ -185,16 +198,20 @@ Details: `docs/PHASE3-IMPLEMENTATION.md`.
 
 ### Immunisation semantics
 
-`get_immunization_status` evaluates the seeded **Kemenkes RI** schedule
-(`kemenkes_2024_amended_2026`, default) or the **IDAI 2027** comparison schedule
-(`idai_2027`) against the local birth date and an optional `as_of` date. Every
+`get_immunization_status` evaluates the active pack's schedule (the seeded
+default pack gives the **Kemenkes RI** schedule `kemenkes_2024_amended_2026`),
+or an explicit `schedule_id` such as the **IDAI 2027** comparison schedule
+(`idai_2027`), against the local birth date and an optional `as_of` date.
+`--pack` / `--schedule` on the CLI and `pack` on the tool select a pack or merge
+every seeded source; `schedule_id` always wins. Every
 dose carries its `source_ref`; the Kemenkes version stores the "RANCANGAN"
 watermark caveat in its notes. Optional vaccines (IDAI pilihan, plus JE outside
 endemic areas) are listed separately and never mixed into the due list. A late
 dose reports `catch_up` with the official minimum interval, maximum age, basis
 and `earliest_next_date`; the rule is continue, never restart, and no interval is
 invented when the annex has no row. `newborn immunization [--json]
-[--schedule id] [--as-of YYYY-MM-DD]` prints the same result for the dashboard.
+[--schedule id] [--pack id|all] [--as-of YYYY-MM-DD]` prints the same result for
+the dashboard.
 
 ### Measurement semantics
 
@@ -266,6 +283,8 @@ checkup           event detail: checkup_code, facility, note
 ref_milestone     CDC 2022 / KPSP items (code, age_months, domain, text_orig, text_id, source_ref)
 ref_checkup       checkup schedule rows (source_set, kind, windows, what/why, source_ref)
 ref_guidance      guidance cards (topic, age window, text_id/text_en, source_ref, conflict_note)
+ref_pack          reference pack (id, label, is_default)
+ref_pack_member   pack membership per domain (immunization schedule id, milestone/checkup source_set, guidance ref_source_id or '*')
 event_revisions   full before/after JSON per correction, with reason and author
 audit_log         every mutation with actor, chat and message ids
 ```

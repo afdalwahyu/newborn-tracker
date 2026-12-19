@@ -14,8 +14,10 @@ import (
 type GuidanceResult = guidance.Result
 
 // GetGuidance selects the guidance cards matching the child's completed age in
-// calendar months at asOf.
-func (s *Store) GetGuidance(ctx context.Context, asOf time.Time) (GuidanceResult, error) {
+// calendar months at asOf. source filters to one ref_source_id (any seeded
+// source; "all" or "*" means no filter). When it is empty the pack's guidance
+// members provide the filter; a member of "*" means every source.
+func (s *Store) GetGuidance(ctx context.Context, asOf time.Time, source, pack string) (GuidanceResult, error) {
 	if asOf.IsZero() {
 		asOf = s.now()
 	}
@@ -26,7 +28,11 @@ func (s *Store) GetGuidance(ctx context.Context, asOf time.Time) (GuidanceResult
 		}
 		return GuidanceResult{}, fmt.Errorf("get baby for guidance: %w", err)
 	}
-	cards, err := s.loadGuidanceCards(ctx)
+	sourceIDs, err := s.resolveGuidanceSources(ctx, source, pack)
+	if err != nil {
+		return GuidanceResult{}, err
+	}
+	cards, err := s.loadGuidanceCards(ctx, sourceIDs)
 	if err != nil {
 		return GuidanceResult{}, fmt.Errorf("load guidance cards: %w", err)
 	}
@@ -38,12 +44,17 @@ func (s *Store) GetGuidance(ctx context.Context, asOf time.Time) (GuidanceResult
 	}), nil
 }
 
-func (s *Store) loadGuidanceCards(ctx context.Context) ([]guidance.Card, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT g.id, g.topic, g.age_min_months, g.age_max_months, g.text_id, g.text_en,
+func (s *Store) loadGuidanceCards(ctx context.Context, sourceIDs []string) ([]guidance.Card, error) {
+	q := `SELECT g.id, g.topic, g.age_min_months, g.age_max_months, g.text_id, g.text_en,
 			g.source_ref, g.conflict_note, g.conflict_note_id, s.id, s.title, COALESCE(s.url, '')
-		 FROM ref_guidance g JOIN ref_source s ON s.id = g.ref_source_id
-		 ORDER BY g.id`)
+		 FROM ref_guidance g JOIN ref_source s ON s.id = g.ref_source_id`
+	var args []any
+	if len(sourceIDs) > 0 {
+		q += ` WHERE g.ref_source_id IN (` + placeholders(len(sourceIDs)) + `)`
+		args = stringArgs(sourceIDs)
+	}
+	q += ` ORDER BY g.id`
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query ref_guidance: %w", err)
 	}

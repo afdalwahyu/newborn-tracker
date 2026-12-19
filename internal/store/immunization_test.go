@@ -306,7 +306,7 @@ func TestTestBabyScheduleFixture(t *testing.T) {
 	birth := time.Date(2026, 11, 21, 12, 57, 0, 0, jakarta)
 	st := newStoreForBirth(t, birth)
 	asOf := time.Date(2026, 12, 18, 12, 0, 0, 0, jakarta)
-	res, err := st.GetImmunizationStatus(context.Background(), "", asOf)
+	res, err := st.GetImmunizationStatus(context.Background(), "", "", asOf)
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -390,7 +390,7 @@ func TestRecordImmunizationFlipsStatusAndDedupes(t *testing.T) {
 	at := time.Date(2026, 11, 21, 14, 0, 0, 0, jakarta)
 
 	asOf := time.Date(2026, 12, 18, 12, 0, 0, 0, jakarta)
-	before, err := st.GetImmunizationStatus(ctx, "", asOf)
+	before, err := st.GetImmunizationStatus(ctx, "", "", asOf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestRecordImmunizationFlipsStatusAndDedupes(t *testing.T) {
 			res.Event.EventID, retry.Event.EventID, retry.Duplicate)
 	}
 
-	after, err := st.GetImmunizationStatus(ctx, "", asOf)
+	after, err := st.GetImmunizationStatus(ctx, "", "", asOf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +599,7 @@ func TestCorrectAndVoidImmunization(t *testing.T) {
 	if total != 0 || len(active) != 0 {
 		t.Errorf("voided event still active: total=%d", total)
 	}
-	res, err := st.GetImmunizationStatus(ctx, "", asOf)
+	res, err := st.GetImmunizationStatus(ctx, "", "", asOf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,7 +622,7 @@ func TestCatchUpComputedForOverdueDose(t *testing.T) {
 	}, domain.ImmunizationInput{VaccineCode: "bopv", DoseNo: 1}); err != nil {
 		t.Fatalf("record bopv1: %v", err)
 	}
-	res, err := st.GetImmunizationStatus(ctx, "", fixedNow)
+	res, err := st.GetImmunizationStatus(ctx, "", "", fixedNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -648,7 +648,7 @@ func TestCatchUpComputedForOverdueDose(t *testing.T) {
 	// catch-up hint at all.
 	oldBirth := time.Date(2025, 1, 1, 8, 0, 0, 0, jakarta)
 	old := newStoreForBirth(t, oldBirth)
-	oldRes, err := old.GetImmunizationStatus(ctx, "", fixedNow)
+	oldRes, err := old.GetImmunizationStatus(ctx, "", "", fixedNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestCatchUpComputedForOverdueDose(t *testing.T) {
 func TestIDAIComparisonSchedule(t *testing.T) {
 	birth := time.Date(2026, 11, 21, 12, 57, 0, 0, jakarta)
 	st := newStoreForBirth(t, birth)
-	res, err := st.GetImmunizationStatus(context.Background(), "idai_2027", time.Date(2026, 12, 18, 12, 0, 0, 0, jakarta))
+	res, err := st.GetImmunizationStatus(context.Background(), "idai_2027", "", time.Date(2026, 12, 18, 12, 0, 0, 0, jakarta))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -683,7 +683,7 @@ func TestIDAIComparisonSchedule(t *testing.T) {
 	if d := doseStatus(t, res, "mr", 2); d.DueDate != "2028-02-21" || d.WindowEnd != "2028-05-21" {
 		t.Errorf("IDAI MR2 = %s..%s, want 2028-02-21..2028-05-21", d.DueDate, d.WindowEnd)
 	}
-	if _, err := st.GetImmunizationStatus(context.Background(), "nope", fixedNow); err == nil {
+	if _, err := st.GetImmunizationStatus(context.Background(), "nope", "", fixedNow); err == nil {
 		t.Error("unknown schedule should be an error")
 	}
 }

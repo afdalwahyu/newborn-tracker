@@ -176,7 +176,10 @@ func (s *Store) RecordCheckup(ctx context.Context, opt RecordOptions, in domain.
 }
 
 // GetCheckupStatus computes the checkup schedule for the child at asOf.
-func (s *Store) GetCheckupStatus(ctx context.Context, asOf time.Time, includeWeigh bool) (CheckupStatusResult, error) {
+// sourceSet filters to one ref_checkup.source_set (any seeded value; "all" or
+// "*" means no filter). When it is empty the pack's checkup members provide
+// the filter; pack=all merges every seeded source.
+func (s *Store) GetCheckupStatus(ctx context.Context, asOf time.Time, sourceSet, pack string, includeWeigh bool) (CheckupStatusResult, error) {
 	if asOf.IsZero() {
 		asOf = s.now()
 	}
@@ -187,7 +190,11 @@ func (s *Store) GetCheckupStatus(ctx context.Context, asOf time.Time, includeWei
 		}
 		return CheckupStatusResult{}, fmt.Errorf("get baby for checkup status: %w", err)
 	}
-	refs, err := s.loadRefCheckups(ctx)
+	sourceSets, err := s.resolveCheckupSourceSets(ctx, sourceSet, pack)
+	if err != nil {
+		return CheckupStatusResult{}, err
+	}
+	refs, err := s.loadRefCheckups(ctx, sourceSets)
 	if err != nil {
 		return CheckupStatusResult{}, fmt.Errorf("load checkup references: %w", err)
 	}
@@ -210,14 +217,19 @@ func (s *Store) GetCheckupStatus(ctx context.Context, asOf time.Time, includeWei
 	}), nil
 }
 
-func (s *Store) loadRefCheckups(ctx context.Context) ([]checkup.Ref, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT r.code, r.source_set, r.kind, r.title, r.title_en, r.age_months,
+func (s *Store) loadRefCheckups(ctx context.Context, sourceSets []string) ([]checkup.Ref, error) {
+	q := `SELECT r.code, r.source_set, r.kind, r.title, r.title_en, r.age_months,
 			r.age_min_months, r.age_max_months, r.age_min_hours, r.age_max_hours,
 			r.what_en, r.what_id, r.why_en, r.why_id, r.optional, r.sex_scope,
 			r.season_months, r.source_ref, r.notes, s.id, s.title, COALESCE(s.url, '')
-		 FROM ref_checkup r JOIN ref_source s ON s.id = r.ref_source_id
-		 ORDER BY r.code`)
+		 FROM ref_checkup r JOIN ref_source s ON s.id = r.ref_source_id`
+	var args []any
+	if len(sourceSets) > 0 {
+		q += ` WHERE r.source_set IN (` + placeholders(len(sourceSets)) + `)`
+		args = stringArgs(sourceSets)
+	}
+	q += ` ORDER BY r.code`
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query ref_checkup: %w", err)
 	}

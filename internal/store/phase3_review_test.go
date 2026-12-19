@@ -214,7 +214,7 @@ func TestGuidanceLoaderConflictNoteIDForCards9To12(t *testing.T) {
 		{name: "18 months loads iron and vitamin D cards 10 and 12", asOf: time.Date(2028, 5, 18, 12, 0, 0, 0, jakarta), ids: []int{10, 12}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := st.GetGuidance(ctx, tc.asOf)
+			res, err := st.GetGuidance(ctx, tc.asOf, "", "")
 			if err != nil {
 				t.Fatalf("get guidance: %v", err)
 			}

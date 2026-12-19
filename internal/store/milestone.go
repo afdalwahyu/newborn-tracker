@@ -183,8 +183,10 @@ func (s *Store) RecordMilestone(ctx context.Context, opt RecordOptions, in domai
 }
 
 // GetMilestoneStatus computes the checklist for the child at asOf. sourceSet
-// filters to cdc2022 or kpsp when non-empty.
-func (s *Store) GetMilestoneStatus(ctx context.Context, asOf time.Time, sourceSet string, includeUpcoming bool) (MilestoneStatusResult, error) {
+// filters to one source_set (any seeded value; "cdc" is an alias for
+// "cdc2022"; "all" or "*" means no filter). When sourceSet is empty the pack's
+// milestone members provide the filter; pack=all merges every seeded source.
+func (s *Store) GetMilestoneStatus(ctx context.Context, asOf time.Time, sourceSet, pack string, includeUpcoming bool) (MilestoneStatusResult, error) {
 	if asOf.IsZero() {
 		asOf = s.now()
 	}
@@ -195,7 +197,11 @@ func (s *Store) GetMilestoneStatus(ctx context.Context, asOf time.Time, sourceSe
 		}
 		return MilestoneStatusResult{}, fmt.Errorf("get baby for milestone status: %w", err)
 	}
-	items, err := s.loadRefMilestones(ctx, sourceSet)
+	sourceSets, err := s.resolveMilestoneSourceSets(ctx, sourceSet, pack)
+	if err != nil {
+		return MilestoneStatusResult{}, err
+	}
+	items, err := s.loadRefMilestones(ctx, sourceSets)
 	if err != nil {
 		return MilestoneStatusResult{}, fmt.Errorf("load milestone references: %w", err)
 	}
@@ -203,7 +209,7 @@ func (s *Store) GetMilestoneStatus(ctx context.Context, asOf time.Time, sourceSe
 	if err != nil {
 		return MilestoneStatusResult{}, fmt.Errorf("load recorded milestones: %w", err)
 	}
-	sources, err := s.loadMilestoneSources(ctx, sourceSet)
+	sources, err := s.loadMilestoneSources(ctx, sourceSets)
 	if err != nil {
 		return MilestoneStatusResult{}, fmt.Errorf("load milestone sources: %w", err)
 	}
@@ -219,13 +225,13 @@ func (s *Store) GetMilestoneStatus(ctx context.Context, asOf time.Time, sourceSe
 	}), nil
 }
 
-func (s *Store) loadRefMilestones(ctx context.Context, sourceSet string) ([]milestone.Item, error) {
+func (s *Store) loadRefMilestones(ctx context.Context, sourceSets []string) ([]milestone.Item, error) {
 	q := `SELECT code, source_set, age_months, domain, text_orig, text_id, is_screening, source_ref, notes
 		FROM ref_milestone`
-	args := []any{}
-	if strings.TrimSpace(sourceSet) != "" {
-		q += ` WHERE source_set = ?`
-		args = append(args, sourceSet)
+	var args []any
+	if len(sourceSets) > 0 {
+		q += ` WHERE source_set IN (` + placeholders(len(sourceSets)) + `)`
+		args = stringArgs(sourceSets)
 	}
 	q += ` ORDER BY age_months, code`
 	rows, err := s.db.QueryContext(ctx, q, args...)
@@ -292,13 +298,13 @@ func (s *Store) loadRecordedMilestones(ctx context.Context) ([]milestone.Recorde
 	return out, nil
 }
 
-func (s *Store) loadMilestoneSources(ctx context.Context, sourceSet string) ([]milestone.SourceInfo, error) {
+func (s *Store) loadMilestoneSources(ctx context.Context, sourceSets []string) ([]milestone.SourceInfo, error) {
 	q := `SELECT DISTINCT s.id, s.title, COALESCE(s.url, '')
 		FROM ref_milestone r JOIN ref_source s ON s.id = r.ref_source_id`
-	args := []any{}
-	if strings.TrimSpace(sourceSet) != "" {
-		q += ` WHERE r.source_set = ?`
-		args = append(args, sourceSet)
+	var args []any
+	if len(sourceSets) > 0 {
+		q += ` WHERE r.source_set IN (` + placeholders(len(sourceSets)) + `)`
+		args = stringArgs(sourceSets)
 	}
 	q += ` ORDER BY s.id`
 	rows, err := s.db.QueryContext(ctx, q, args...)

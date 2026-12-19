@@ -190,8 +190,11 @@ func TestRecordMilestoneStatusAndCorrection(t *testing.T) {
 		t.Fatalf("milestone detail note = %q, want dikoreksi", detailNote)
 	}
 
-	// Status marks the item observed with the corrected observer.
-	status, err := st.GetMilestoneStatus(ctx, time.Date(2026, 12, 18, 0, 0, 0, 0, jakarta), "", true)
+	// Status marks the item observed with the corrected observer. The active
+	// pack in this database is indonesia_default (kpsp only), so the CDC item
+	// is visible through the explicit source filter or pack=all.
+	asOf := time.Date(2027, 2, 18, 0, 0, 0, 0, jakarta)
+	status, err := st.GetMilestoneStatus(ctx, asOf, "cdc2022", "", true)
 	if err != nil {
 		t.Fatalf("milestone status: %v", err)
 	}
@@ -211,8 +214,41 @@ func TestRecordMilestoneStatusAndCorrection(t *testing.T) {
 		t.Fatalf("sources not joined: %+v", status.Sources)
 	}
 
+	// Default (active pack) returns only kpsp rows: no CDC items, no observation.
+	def, err := st.GetMilestoneStatus(ctx, asOf, "", "", true)
+	if err != nil {
+		t.Fatalf("default milestone status: %v", err)
+	}
+	if def.Counts["observed"] != 0 {
+		t.Fatalf("default pack picked up CDC observation: %+v", def.Counts)
+	}
+	for _, it := range def.Items {
+		if it.SourceSet != "kpsp" {
+			t.Fatalf("default pack leaked %s", it.SourceSet)
+		}
+	}
+	if len(def.Sources) != 1 || def.Sources[0].ID != "S_KPSP" {
+		t.Fatalf("default pack sources = %+v, want only S_KPSP", def.Sources)
+	}
+
+	// pack=all merges both seeded source sets and sees the CDC observation.
+	all, err := st.GetMilestoneStatus(ctx, asOf, "", "all", true)
+	if err != nil {
+		t.Fatalf("all-pack milestone status: %v", err)
+	}
+	if all.Counts["observed"] != 1 {
+		t.Fatalf("pack=all observed = %d, want 1", all.Counts["observed"])
+	}
+	sets := map[string]bool{}
+	for _, it := range all.Items {
+		sets[it.SourceSet] = true
+	}
+	if !sets["cdc2022"] || !sets["kpsp"] {
+		t.Fatalf("pack=all source sets = %v, want cdc2022 and kpsp", sets)
+	}
+
 	// Source filter: kpsp only.
-	kpsp, err := st.GetMilestoneStatus(ctx, time.Date(2026, 12, 18, 0, 0, 0, 0, jakarta), "kpsp", true)
+	kpsp, err := st.GetMilestoneStatus(ctx, asOf, "kpsp", "", true)
 	if err != nil {
 		t.Fatalf("kpsp status: %v", err)
 	}
@@ -222,6 +258,20 @@ func TestRecordMilestoneStatusAndCorrection(t *testing.T) {
 	for _, it := range kpsp.Items {
 		if it.SourceSet != "kpsp" {
 			t.Fatalf("kpsp filter leaked %s", it.SourceSet)
+		}
+	}
+
+	// The cdc alias maps to cdc2022.
+	alias, err := st.GetMilestoneStatus(ctx, asOf, "cdc", "", true)
+	if err != nil {
+		t.Fatalf("cdc alias status: %v", err)
+	}
+	if len(alias.Items) == 0 {
+		t.Fatal("cdc alias returned no items")
+	}
+	for _, it := range alias.Items {
+		if it.SourceSet != "cdc2022" {
+			t.Fatalf("cdc alias leaked %s", it.SourceSet)
 		}
 	}
 }
@@ -240,16 +290,20 @@ func TestRecordCheckupStatusEvidenceAndWeigh(t *testing.T) {
 
 	// Inside KN1's window: still window_open, with the immunization as evidence.
 	asOf := time.Date(2026, 11, 19, 12, 0, 0, 0, jakarta)
-	res, err := st.GetCheckupStatus(ctx, asOf, false)
+	// Default (active pack indonesia_default) returns buku_kia_2024 only: 21
+	// non-weigh rows and no Bright Futures rows.
+	res, err := st.GetCheckupStatus(ctx, asOf, "", "", false)
 	if err != nil {
 		t.Fatalf("checkup status: %v", err)
 	}
-	if len(res.Checkups) != 36 {
-		t.Errorf("default checkups = %d, want 36 (weigh excluded)", len(res.Checkups))
+	if len(res.Checkups) != 21 {
+		t.Errorf("default checkups = %d, want 21 (buku_kia_2024, weigh excluded)", len(res.Checkups))
 	}
 	foundKN1 := false
-	bfNewborn, bf35 := false, false
 	for _, c := range res.Checkups {
+		if c.SourceSet != "buku_kia_2024" {
+			t.Errorf("default pack leaked %s (%s)", c.SourceSet, c.Code)
+		}
 		if c.Code == "kemenkes_kn1" {
 			foundKN1 = true
 			if c.Status != "window_open" {
@@ -262,22 +316,54 @@ func TestRecordCheckupStatusEvidenceAndWeigh(t *testing.T) {
 				t.Errorf("KN1 reported recorded without a checkup event: %+v", c.Recorded)
 			}
 		}
+		if c.Source.Title == "" || c.SourceRef == "" {
+			t.Errorf("%s missing source line", c.Code)
+		}
+	}
+	if !foundKN1 {
+		t.Fatal("kemenkes_kn1 missing from default checkups")
+	}
+
+	// pack=all merges both seeded source sets: 36 non-weigh rows.
+	allRes, err := st.GetCheckupStatus(ctx, asOf, "", "all", false)
+	if err != nil {
+		t.Fatalf("all-pack checkup status: %v", err)
+	}
+	if len(allRes.Checkups) != 36 {
+		t.Errorf("pack=all checkups = %d, want 36 (weigh excluded)", len(allRes.Checkups))
+	}
+	bfNewborn, bf35, bfRows := false, false, 0
+	for _, c := range allRes.Checkups {
+		if c.SourceSet == "bright_futures_2025" {
+			bfRows++
+		}
 		if c.Code == "bf_newborn" && c.WindowSource == "tracker_convention" {
 			bfNewborn = true
 		}
 		if c.Code == "bf_3_5d" && c.WindowSource == "tracker_convention" {
 			bf35 = true
 		}
-		if c.Source.Title == "" || c.SourceRef == "" {
-			t.Errorf("%s missing source line", c.Code)
-		}
 	}
-	if !foundKN1 || !bfNewborn || !bf35 {
-		t.Fatalf("missing expected rows: kn1=%v bfNewborn=%v bf35=%v", foundKN1, bfNewborn, bf35)
+	if !bfNewborn || !bf35 || bfRows != 15 {
+		t.Fatalf("pack=all missing Bright Futures rows: bfNewborn=%v bf35=%v rows=%d", bfNewborn, bf35, bfRows)
+	}
+
+	// Explicit source filter selects one source_set.
+	bfOnly, err := st.GetCheckupStatus(ctx, asOf, "bright_futures_2025", "", false)
+	if err != nil {
+		t.Fatalf("bright_futures_2025 status: %v", err)
+	}
+	if len(bfOnly.Checkups) != 15 {
+		t.Errorf("source=bright_futures_2025 rows = %d, want 15", len(bfOnly.Checkups))
+	}
+	for _, c := range bfOnly.Checkups {
+		if c.SourceSet != "bright_futures_2025" {
+			t.Fatalf("source filter leaked %s", c.SourceSet)
+		}
 	}
 
 	// After the window closes with no record: not_recorded, never done.
-	closed, err := st.GetCheckupStatus(ctx, fixedNow, false)
+	closed, err := st.GetCheckupStatus(ctx, fixedNow, "", "", false)
 	if err != nil {
 		t.Fatalf("closed status: %v", err)
 	}
@@ -289,13 +375,21 @@ func TestRecordCheckupStatusEvidenceAndWeigh(t *testing.T) {
 		}
 	}
 
-	// include_weigh returns all 96 rows.
-	weigh, err := st.GetCheckupStatus(ctx, asOf, true)
+	// include_weigh with pack=all returns all 96 rows; the default pack returns
+	// the 81 Buku KIA rows (21 non-weigh + 60 monthly weighing).
+	weigh, err := st.GetCheckupStatus(ctx, asOf, "", "all", true)
 	if err != nil {
 		t.Fatalf("include weigh: %v", err)
 	}
 	if len(weigh.Checkups) != 96 {
-		t.Errorf("checkups with weigh = %d, want 96", len(weigh.Checkups))
+		t.Errorf("pack=all checkups with weigh = %d, want 96", len(weigh.Checkups))
+	}
+	weighDefault, err := st.GetCheckupStatus(ctx, asOf, "", "", true)
+	if err != nil {
+		t.Fatalf("default include weigh: %v", err)
+	}
+	if len(weighDefault.Checkups) != 81 {
+		t.Errorf("default checkups with weigh = %d, want 81", len(weighDefault.Checkups))
 	}
 
 	// Recording KN1 makes it done; identical retry is a duplicate.
@@ -320,7 +414,7 @@ func TestRecordCheckupStatusEvidenceAndWeigh(t *testing.T) {
 		t.Fatalf("second checkup for same code error = %v, want ErrConflict", err)
 	}
 
-	done, err := st.GetCheckupStatus(ctx, asOf, false)
+	done, err := st.GetCheckupStatus(ctx, asOf, "", "", false)
 	if err != nil {
 		t.Fatalf("done status: %v", err)
 	}
@@ -388,7 +482,7 @@ func TestGetGuidanceAgeSelectionAndSources(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()
 
-	res0, err := st.GetGuidance(ctx, time.Date(2026, 11, 18, 12, 0, 0, 0, jakarta))
+	res0, err := st.GetGuidance(ctx, time.Date(2026, 11, 18, 12, 0, 0, 0, jakarta), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +507,7 @@ func TestGetGuidanceAgeSelectionAndSources(t *testing.T) {
 
 	// At 6 months: feeding switches to the complementary-food card, iron starts,
 	// two oral cards match.
-	res6, err := st.GetGuidance(ctx, time.Date(2027, 5, 18, 12, 0, 0, 0, jakarta))
+	res6, err := st.GetGuidance(ctx, time.Date(2027, 5, 18, 12, 0, 0, 0, jakarta), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +536,7 @@ func TestGetGuidanceAgeSelectionAndSources(t *testing.T) {
 
 	// Vitamin D switches from the [0,13) card to the [13,60) card at 12/13 months.
 	vdCounts := func(at time.Time) (low, high int) {
-		res, err := st.GetGuidance(ctx, at)
+		res, err := st.GetGuidance(ctx, at, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}

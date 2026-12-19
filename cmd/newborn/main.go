@@ -105,10 +105,10 @@ commands:
   parents list|add|deactivate   manage authorized parents
   profile show|init|update  manage the baby profile
   growth [--indicator weight|length|head|bmi]  WHO growth chart JSON for the dashboard
-  immunization [--json] [--schedule id] [--as-of YYYY-MM-DD]  immunization schedule status (Kemenkes default, IDAI comparison)
-  milestones [--json] [--as-of YYYY-MM-DD] [--source cdc|kpsp]  developmental milestone checklist status
-  checkups [--json] [--as-of YYYY-MM-DD] [--include-weigh]      checkup schedule status
-  guidance [--json] [--as-of YYYY-MM-DD]                        age-matched guidance cards
+  immunization [--json] [--schedule id] [--pack id|all] [--as-of YYYY-MM-DD]  immunization schedule status (default: active pack; Kemenkes default, IDAI comparison)
+  milestones [--json] [--as-of YYYY-MM-DD] [--pack id|all] [--source source_set|all]  developmental milestone checklist status (default: active pack, Indonesia = kpsp)
+  checkups [--json] [--as-of YYYY-MM-DD] [--include-weigh] [--pack id|all] [--source source_set|all]  checkup schedule status (default: active pack, Indonesia = buku_kia_2024)
+  guidance [--json] [--as-of YYYY-MM-DD] [--pack id|all] [--source ref_source_id|all]  age-matched guidance cards (default: active pack)
   version                   print version
 `)
 }
@@ -124,6 +124,7 @@ func openStore(cfg *config.Config) (*store.Store, error) {
 		FutureTolerance:             cfg.FutureTolerance,
 		PreMigrateSnapshotDir:       cfg.BackupDir,
 		PreMigrateSnapshotRetention: cfg.BackupRetention,
+		ReferencePack:               cfg.ReferencePack,
 	})
 	if err != nil {
 		return nil, err
@@ -810,7 +811,8 @@ func runGrowth(args []string) error {
 func runImmunization(args []string) error {
 	fs := flag.NewFlagSet("immunization", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the full status result as JSON (for the dashboard)")
-	schedule := fs.String("schedule", "", "schedule id (default kemenkes_2024_amended_2026; use idai_2027 for comparison)")
+	schedule := fs.String("schedule", "", "schedule id (default: active reference pack's schedule; kemenkes_2024_amended_2026 or idai_2027 for comparison)")
+	pack := fs.String("pack", "", `reference pack id, or "all" for the default schedule (default: active pack)`)
 	asOfRaw := fs.String("as-of", "", "local date YYYY-MM-DD to evaluate the schedule at (default today)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -834,7 +836,7 @@ func runImmunization(args []string) error {
 		}
 		asOf = t
 	}
-	res, err := st.GetImmunizationStatus(ctx, *schedule, asOf)
+	res, err := st.GetImmunizationStatus(ctx, *schedule, *pack, asOf)
 	if err != nil {
 		return err
 	}
@@ -892,19 +894,10 @@ func runMilestones(args []string) error {
 	fs := flag.NewFlagSet("milestones", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the full status result as JSON (for the dashboard)")
 	asOfRaw := fs.String("as-of", "", "local date YYYY-MM-DD to evaluate at (default today)")
-	source := fs.String("source", "", "filter by source set: cdc or kpsp (default all)")
+	source := fs.String("source", "", "filter by source_set (e.g. cdc, cdc2022, kpsp) or all; overrides --pack")
+	pack := fs.String("pack", "", `reference pack id, or "all" to merge every seeded source (default: active pack)`)
 	if err := fs.Parse(args); err != nil {
 		return err
-	}
-	sourceSet := ""
-	switch strings.ToLower(strings.TrimSpace(*source)) {
-	case "":
-	case "cdc", "cdc2022":
-		sourceSet = "cdc2022"
-	case "kpsp":
-		sourceSet = "kpsp"
-	default:
-		return fmt.Errorf("--source must be cdc or kpsp (got %q)", *source)
 	}
 	cfg, err := mustConfig()
 	if err != nil {
@@ -920,7 +913,7 @@ func runMilestones(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := st.GetMilestoneStatus(ctx, asOf, sourceSet, true)
+	res, err := st.GetMilestoneStatus(ctx, asOf, *source, *pack, true)
 	if err != nil {
 		return err
 	}
@@ -1001,6 +994,8 @@ func runCheckups(args []string) error {
 	asJSON := fs.Bool("json", false, "print the full status result as JSON (for the dashboard)")
 	asOfRaw := fs.String("as-of", "", "local date YYYY-MM-DD to evaluate at (default today)")
 	includeWeigh := fs.Bool("include-weigh", false, "include the 60 monthly weighing rows")
+	source := fs.String("source", "", "filter by source_set (buku_kia_2024, bright_futures_2025) or all; overrides --pack")
+	pack := fs.String("pack", "", `reference pack id, or "all" to merge every seeded source (default: active pack)`)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1018,7 +1013,7 @@ func runCheckups(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := st.GetCheckupStatus(ctx, asOf, *includeWeigh)
+	res, err := st.GetCheckupStatus(ctx, asOf, *source, *pack, *includeWeigh)
 	if err != nil {
 		return err
 	}
@@ -1107,6 +1102,8 @@ func runGuidance(args []string) error {
 	fs := flag.NewFlagSet("guidance", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the full guidance result as JSON (for the dashboard)")
 	asOfRaw := fs.String("as-of", "", "local date YYYY-MM-DD to evaluate at (default today)")
+	source := fs.String("source", "", "filter by ref_source id (e.g. S_WHO_IYCF) or all; overrides --pack")
+	pack := fs.String("pack", "", `reference pack id, or "all" to merge every seeded source (default: active pack)`)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1124,7 +1121,7 @@ func runGuidance(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := st.GetGuidance(ctx, asOf)
+	res, err := st.GetGuidance(ctx, asOf, *source, *pack)
 	if err != nil {
 		return err
 	}

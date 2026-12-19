@@ -311,6 +311,7 @@ func (s *Server) handleRecordImmunization(ctx context.Context, c *caller, req mc
 func (s *Server) handleImmunizationStatus(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
 	var args struct {
 		ScheduleID *string `json:"schedule_id"`
+		Pack       *string `json:"pack"`
 		AsOf       *string `json:"as_of"`
 	}
 	if te := decodeArgs(req, &args); te != nil {
@@ -330,7 +331,7 @@ func (s *Server) handleImmunizationStatus(ctx context.Context, c *caller, req mc
 			asOf = parsed
 		}
 	}
-	res, err := s.store.GetImmunizationStatus(ctx, derefString(args.ScheduleID), asOf)
+	res, err := s.store.GetImmunizationStatus(ctx, derefString(args.ScheduleID), derefString(args.Pack), asOf)
 	if err != nil {
 		return nil, toToolError(err)
 	}
@@ -391,6 +392,7 @@ func (s *Server) handleMilestoneStatus(ctx context.Context, c *caller, req mcp.C
 		AsOf            *string `json:"as_of"`
 		IncludeUpcoming *bool   `json:"include_upcoming"`
 		Source          *string `json:"source"`
+		Pack            *string `json:"pack"`
 	}
 	if te := decodeArgs(req, &args); te != nil {
 		return nil, te
@@ -403,19 +405,7 @@ func (s *Server) handleMilestoneStatus(ctx context.Context, c *caller, req mcp.C
 	if args.IncludeUpcoming != nil {
 		include = *args.IncludeUpcoming
 	}
-	sourceSet := ""
-	if args.Source != nil {
-		switch strings.ToLower(strings.TrimSpace(*args.Source)) {
-		case "", "all":
-		case "cdc", "cdc2022":
-			sourceSet = "cdc2022"
-		case "kpsp":
-			sourceSet = "kpsp"
-		default:
-			return nil, &toolError{Code: "invalid_argument", Field: "source", Message: "source must be cdc or kpsp"}
-		}
-	}
-	res, err := s.store.GetMilestoneStatus(ctx, asOf, sourceSet, include)
+	res, err := s.store.GetMilestoneStatus(ctx, asOf, derefString(args.Source), derefString(args.Pack), include)
 	if err != nil {
 		return nil, toToolError(err)
 	}
@@ -462,6 +452,8 @@ func (s *Server) handleCheckupStatus(ctx context.Context, c *caller, req mcp.Cal
 	var args struct {
 		AsOf         *string `json:"as_of"`
 		IncludeWeigh *bool   `json:"include_weigh"`
+		Source       *string `json:"source"`
+		Pack         *string `json:"pack"`
 	}
 	if te := decodeArgs(req, &args); te != nil {
 		return nil, te
@@ -471,7 +463,7 @@ func (s *Server) handleCheckupStatus(ctx context.Context, c *caller, req mcp.Cal
 		return nil, te
 	}
 	includeWeigh := args.IncludeWeigh != nil && *args.IncludeWeigh
-	res, err := s.store.GetCheckupStatus(ctx, asOf, includeWeigh)
+	res, err := s.store.GetCheckupStatus(ctx, asOf, derefString(args.Source), derefString(args.Pack), includeWeigh)
 	if err != nil {
 		return nil, toToolError(err)
 	}
@@ -484,7 +476,9 @@ func (s *Server) handleCheckupStatus(ctx context.Context, c *caller, req mcp.Cal
 
 func (s *Server) handleGuidance(ctx context.Context, c *caller, req mcp.CallToolRequest) (any, *toolError) {
 	var args struct {
-		AsOf *string `json:"as_of"`
+		AsOf   *string `json:"as_of"`
+		Source *string `json:"source"`
+		Pack   *string `json:"pack"`
 	}
 	if te := decodeArgs(req, &args); te != nil {
 		return nil, te
@@ -493,7 +487,7 @@ func (s *Server) handleGuidance(ctx context.Context, c *caller, req mcp.CallTool
 	if te != nil {
 		return nil, te
 	}
-	res, err := s.store.GetGuidance(ctx, asOf)
+	res, err := s.store.GetGuidance(ctx, asOf, derefString(args.Source), derefString(args.Pack))
 	if err != nil {
 		return nil, toToolError(err)
 	}

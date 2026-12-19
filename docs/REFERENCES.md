@@ -39,24 +39,86 @@ publishers' terms; check them before redistributing or commercialising a fork.
 If in doubt about a reuse question, it is your call to verify — this table is a
 map of the sources, not legal advice.
 
+## Reference packs
+
+A reference pack names which seeded reference sets a household uses when a status
+call omits its own filter. Packs are seeded by `0010_reference_packs.sql`
+(schema 10) in two tables: `ref_pack` (`id`, `label`, `is_default`) and
+`ref_pack_member` (`pack_id`, `domain`, `ref_key`).
+
+| Domain | `ref_key` means | Seeded `indonesia_default` member |
+|---|---|---|
+| `immunization` | `ref_schedule_version.id` | `kemenkes_2024_amended_2026` |
+| `milestone` | `ref_milestone.source_set` | `kpsp` |
+| `checkup` | `ref_checkup.source_set` | `buku_kia_2024` |
+| `guidance` | `ref_guidance.ref_source_id`, or `*` for every source | `*` |
+
+The seeded pack `indonesia_default` ("Indonesia — Kemenkes + KPSP + Buku KIA")
+has `is_default = 1`. Selection precedence on every status tool:
+
+1. An explicit domain argument (`schedule_id` on `get_immunization_status`;
+   `source` on the other three) wins over everything else.
+2. Otherwise the call's `pack` argument: `pack=<id>` selects that pack;
+   `pack=all` (or `*`) merges every seeded source.
+3. Otherwise the active pack: `NEWBORN_PACK` from the environment when set, else
+   `SELECT id FROM ref_pack WHERE is_default = 1 ORDER BY id LIMIT 1`.
+
+With no arguments, `get_milestone_status` returns KPSP only, `get_checkup_status`
+returns Buku KIA 2024 only, and `get_guidance` returns cards from every source
+(`*`). `get_immunization_status` evaluates the pack's schedule. On immunisation
+`pack=all` means the DB default schedule (`is_default = 1`), because one schedule
+is evaluated at a time; on the other tools `pack=all` reproduces the pre-pack
+merged output. A domain a pack does not name is left unfiltered.
+
+Unknown pack ids and unknown source values fail with `invalid_argument` and list
+the valid values. All four status tools take `pack`; the CLI exposes `--pack`
+and `--source` (`--schedule` for immunisation).
+
+### Add a pack for another country
+
+Example: a household outside Indonesia that wants CDC 2022 milestones, Bright
+Futures 2025 checkups, AAP sleep guidance and the IDAI comparison immunisation
+schedule. Add a migration (for example `0011_us_pack.sql`; applied migrations are
+immutable), then set `NEWBORN_PACK=us_demo` or pass `pack=us_demo` per call:
+
+```sql
+INSERT INTO ref_pack (id, label, is_default) VALUES
+    ('us_demo', 'US — IDAI immunisation + CDC 2022 + Bright Futures', 0);
+
+INSERT INTO ref_pack_member (pack_id, domain, ref_key) VALUES
+    ('us_demo', 'immunization', 'idai_2027'),
+    ('us_demo', 'milestone', 'cdc2022'),
+    ('us_demo', 'checkup', 'bright_futures_2025'),
+    ('us_demo', 'guidance', 'S_AAP_SLEEP');
+```
+
+`immunization` can name any seeded `ref_schedule_version` (`kemenkes_2024_amended_2026`
+or `idai_2027`); no US CDC immunisation schedule is seeded, so add the schedule
+rows first if that is what you follow. `guidance` accepts one or more
+`ref_source` ids, or `*` for every source. The pack does not delete Indonesian
+rows: `pack=all` still returns every seeded source. To make a pack the default
+without an environment variable, set `is_default = 1` on it and `0` on the old
+one. Verified 2026-12-19 against schema 10 (`go test ./...` in
+`golang:1.27-alpine` with zoneinfo mounted).
+
 ## Updating reference data
 
 Applied migrations are immutable. To correct or extend reference data, add a
-new migration (e.g. `0010_…sql`), cite the source URL and retrieval date in the
-row's `source_ref`, update the matching report in `research/` if the finding
-changed, and run the full test suite (it checks source traceability and the
-reference row counts).
+new migration (e.g. `0011_…sql`; `0010` is the reference-pack migration), cite
+the source URL and retrieval date in the row's `source_ref`, update the matching
+report in `research/` if the finding changed, and run the full test suite (it
+checks source traceability and the reference row counts).
 
 ## Using another country's schedule
 
-The seeded schedules are Indonesia-first and there is no country setting. A
-non-Indonesian household adds its own reference rows; the seed stays in the
-database.
+The seeded schedules are Indonesia-first and the active default pack is
+`indonesia_default`. A non-Indonesian household adds its own reference rows and
+a pack; the seed stays in the database and `pack=all` still returns it.
 
-1. **Add a migration.** Create `internal/store/migrations/0010_<name>.sql` (the
+1. **Add a migration.** Create `internal/store/migrations/0011_<name>.sql` (the
    next free number). Migration files are embedded (`//go:embed migrations/*.sql`)
    and applied in order, each in a transaction, recorded in `schema_migrations`.
-   Never edit `0001`–`0009` or any applied migration; put every change in the new
+   Never edit `0001`–`0010` or any applied migration; put every change in the new
    file.
 2. **Add sources first.** Insert `ref_source` rows (`id`, `title`, `publisher`,
    `issued`, `url`, `license`, `retrieved_at`, `sha256`, `notes`). Every
@@ -67,36 +129,43 @@ database.
    `dose_no`; `vaccine_code` must be a lowercase slug of `a–z`, `0–9`, `_` or
    `-`), and any catch-up rules in `ref_catchup_rule`. An explicit `schedule_id`
    on `get_immunization_status` (or `--schedule` on the CLI) selects the new
-   schedule immediately. To make it the default, set `is_default = 1` on the new
-   row and clear `is_default` on the old one: the default is
-   `is_default = 1 ORDER BY id LIMIT 1`, and `record_immunization` matches a dose
-   against that default schedule (an unmatched dose is stored with
-   `off_schedule = 1`).
+   schedule immediately. To make it the default for a pack, list its id as the
+   pack's `immunization` member (see Reference packs above). The DB default
+   (`is_default = 1 ORDER BY id LIMIT 1`) is used when the pack has no
+   immunisation member, for `pack=all`, and for `record_immunization` matching
+   (an unmatched dose is stored with `off_schedule = 1`).
 4. **Milestones.** Add rows to `ref_milestone` with a new `source_set`. The
-   `source` filter on `get_milestone_status` accepts only `cdc` or `kpsp`; a new
-   `source_set` appears when the filter is omitted but cannot be selected by name
-   without a code change.
-5. **Checkups.** Add rows to `ref_checkup`. `get_checkup_status` loads every row
-   and has no source filter (only `include_weigh`), so seeded Buku KIA and Bright
-   Futures rows still appear. Rows with both `age_min_months` and
-   `age_max_months` get a source window for any `source_set`; hour windows
-   (`age_min_hours`/`age_max_hours`) are honoured only when `source_set =
-   'buku_kia_2024'`, otherwise the row falls back to the `tracker_convention`
-   window. Required columns include `code`, `source_set`, `kind`, `title`,
-   `source_ref` and `ref_source_id`; `what_id` and `why_id` hold Indonesian text
-   and `what_en`/`why_en`/`title_en` the English siblings.
-6. **Guidance.** Add rows to `ref_guidance`. `get_guidance` selects by age only
-   and has no origin filter, so seeded cards remain. `text_id` (Indonesian) and
+   `source` filter accepts any seeded `source_set` (plus the alias
+   `cdc` = `cdc2022` and `all`), so the new set is selectable immediately without
+   a code change. Add the `source_set` to a pack's `milestone` member — or create
+   a new pack — to make it the default.
+5. **Checkups.** Add rows to `ref_checkup`. `get_checkup_status` filters by
+   `source` (any seeded `source_set` or `all`) and by pack; add the new
+   `source_set` to a pack's `checkup` member to select it by default. Rows with
+   both `age_min_months` and `age_max_months` get a source window for any
+   `source_set`; hour windows (`age_min_hours`/`age_max_hours`) are honoured only
+   when `source_set = 'buku_kia_2024'`, otherwise the row falls back to the
+   `tracker_convention` window. Required columns include `code`, `source_set`,
+   `kind`, `title`, `source_ref` and `ref_source_id`; `what_id` and `why_id`
+   hold Indonesian text and `what_en`/`why_en`/`title_en` the English siblings.
+6. **Guidance.** Add rows to `ref_guidance`. `get_guidance` filters by `source`
+   (a `ref_source` id or `all`) and by pack; a pack's `guidance` member is a
+   `ref_source_id` or `*` for every source. `text_id` (Indonesian) and
    `source_ref` are required; `text_en` is optional.
-7. **Removing seeded rows.** A new migration can delete rows that no recorded
+7. **Add the pack.** Insert one `ref_pack` row and one `ref_pack_member` row per
+   domain (`immunization`, `milestone`, `checkup`, `guidance`). A domain you omit
+   is unfiltered for that pack. Set `NEWBORN_PACK=<id>` or pass `pack=<id>` per
+   call to use it.
+8. **Removing seeded rows.** A new migration can delete rows that no recorded
    event references. Recorded milestones and checkups reference their reference
    rows (`milestone.milestone_code` → `ref_milestone.code`,
    `checkup.checkup_code` → `ref_checkup.code`, with foreign keys enforced), so a
    code already recorded cannot be deleted while that event exists. Guidance
    cards have no such reference.
-8. **Tests.** Run `go test ./...` (or `make test`; CI runs `gofmt -l .`,
+9. **Tests.** Run `go test ./...` (or `make test`; CI runs `gofmt -l .`,
    `go vet ./...` and `go test ./...` on Go 1.27 with zoneinfo for
-   `Asia/Jakarta`). Existing tests pin schema version 9, the seeded row counts
-   (159/138/96/12), `ref_source` = 16, the `sha256` convention (`sha256` is NULL on
-   every source except `S_CDC`/`S_KPSP`) and the schedule/dose/catch-up counts;
-   update those assertions or keep the same conventions when adding rows.
+   `Asia/Jakarta`). Existing tests pin schema version 10, `ref_pack` = 1,
+   `ref_pack_member` = 4, the seeded row counts (159/138/96/12), `ref_source` = 16,
+   the `sha256` convention (`sha256` is NULL on every source except
+   `S_CDC`/`S_KPSP`) and the schedule/dose/catch-up counts; update those
+   assertions or keep the same conventions when adding rows.

@@ -52,6 +52,9 @@ type Config struct {
 	HTTPAddr        string
 	LogLevel        string
 	Parents         []ParentSeed
+	// ReferencePack is the active reference pack when a tool call does not
+	// name one. Empty selects the pack seeded with ref_pack.is_default = 1.
+	ReferencePack string
 }
 
 // Load reads the environment. It does not require the identity secret: the
@@ -66,6 +69,7 @@ func Load() (*Config, error) {
 		BackupDir:       env("NEWBORN_BACKUP_DIR", "/backup"),
 		HTTPAddr:        env("NEWBORN_HTTP_ADDR", "127.0.0.1:8899"),
 		LogLevel:        env("NEWBORN_LOG_LEVEL", "info"),
+		ReferencePack:   strings.TrimSpace(os.Getenv("NEWBORN_PACK")),
 		BackupRetention: 14,
 	}
 
