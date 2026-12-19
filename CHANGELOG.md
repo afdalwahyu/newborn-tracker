@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions describe the service binary, whose value lives in the root `VERSION`
 file (see [Releases](#releases)).
 
+## 1.4.4 - 2026-12-19
+
+### Added
+
+- Open-source housekeeping: `CONTRIBUTING.md`, `SECURITY.md`, GitHub issue
+  templates (bug, reference data), `.github/dependabot.yml`, and a
+  `VERSION` file as the single source for the binary version.
+- README "Outside Indonesia" scope note and the "Using another country's
+  schedule" procedure in `docs/REFERENCES.md`.
+- CI runs `go test -race -count=1 ./...`.
+
+### Changed
+
+- Go toolchain moved to 1.27 (`go 1.27.5`, `golang:1.27-alpine`).
+- Dependencies: `modernc.org/sqlite` 1.64.0, `mark3labs/mcp-go` 1.10.0,
+  `alpine` 3.24, `actions/checkout` v7, `actions/setup-go` v7.
+
 ## 1.4.3 - 2026-12-18
 
 ### Fixed
