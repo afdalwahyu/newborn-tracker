@@ -12,17 +12,15 @@
 // ("tidak ada catatan; bila sudah dilakukan, catat"), never done and never
 // silently overdue.
 //
-// Windows: hour-based source windows apply ONLY to buku_kia_2024 rows (KN1
-// 6-48 h, KN2 72-168 h, KN3 192-672 h, SHK 48-72 h), measured from the birth
-// instant with inclusive endpoints. Month windows are half-open
-// [age_min_months, age_max_months). Bright Futures visits, including bf_3_5d
-// (age 0 months, due 72 h after birth via age_min_hours), and derived
-// screening rows carry no source window: the tracker convention is due at the
-// nominal age and open until the next scheduled item of the same source set
-// and kind, labelled window_source "tracker_convention". The last in-scope
-// KPSP band (kemenkes_kpsp_60m) closes at 66 months, the next Permenkes
-// screening age; bf_5y closes at the 6-year visit (72 months), the next AAP
-// visit.
+// Windows are data-driven by each row's window_mode: "hours" uses
+// age_min_hours/age_max_hours measured from the birth instant with inclusive
+// endpoints; "months" uses a half-open [age_min_months, age_max_months) month
+// window; "tracker" (default/empty) carries no source window: it is due at the
+// nominal age (birth + age_min_hours when set, else age_min_months, else
+// age_months, else birth), open until the next scheduled item of the same
+// source set and kind or close_at_months when set, labelled window_source
+// "tracker_convention". Rows with window_mode "hours" or "months" are labelled
+// "source_window".
 //
 // Compute requires AsOf; a zero AsOf returns a zero Result (no wall-clock
 // fallback — callers supply the evaluation instant).
@@ -85,28 +83,37 @@ type SourceInfo struct {
 	URL   string `json:"url,omitempty"`
 }
 
+// Window modes declared by ref_checkup.window_mode.
+const (
+	WindowModeHours   = "hours"
+	WindowModeMonths  = "months"
+	WindowModeTracker = "tracker"
+)
+
 // Ref is one reference checkup row (ref_checkup).
 type Ref struct {
-	Code         string
-	SourceSet    string
-	Kind         string
-	Title        string
-	TitleEn      *string
-	AgeMonths    *int
-	AgeMinMonths *int
-	AgeMaxMonths *int
-	AgeMinHours  *int
-	AgeMaxHours  *int
-	WhatEn       *string
-	WhatID       *string
-	WhyEn        *string
-	WhyID        *string
-	Optional     bool
-	SexScope     *string
-	SeasonMonths *string
-	SourceRef    string
-	Notes        *string
-	Source       SourceInfo
+	Code          string
+	SourceSet     string
+	WindowMode    string
+	CloseAtMonths *int
+	Kind          string
+	Title         string
+	TitleEn       *string
+	AgeMonths     *int
+	AgeMinMonths  *int
+	AgeMaxMonths  *int
+	AgeMinHours   *int
+	AgeMaxHours   *int
+	WhatEn        *string
+	WhatID        *string
+	WhyEn         *string
+	WhyID         *string
+	Optional      bool
+	SexScope      *string
+	SeasonMonths  *string
+	SourceRef     string
+	Notes         *string
+	Source        SourceInfo
 }
 
 // Record is one active recorded checkup event.
@@ -323,54 +330,66 @@ func Compute(in Input) Result {
 
 	if seenTracker {
 		out.Notes = append(out.Notes,
-			"Bright Futures visits and derived screening rows have no source window: due at the nominal age and open until the next scheduled item of the same source set and kind (window_source tracker_convention, not an AAP/Permenkes window). The last in-scope KPSP band (60 months) closes at 66 months, the next Permenkes screening age; bf_5y closes at the 6-year visit (72 months), the next AAP visit.")
+			"Rows without a source window use tracker_convention: due at the nominal age (age_min_hours when set), open until the next scheduled item of the same source set and kind, or until close_at_months when set.")
 		out.NotesID = append(out.NotesID,
-			"Kunjungan Bright Futures dan baris skrining turunan tidak memiliki rentang dari sumber: dijadwalkan pada usia nominal dan terbuka sampai jadwal berikutnya dari sumber dan jenis yang sama (window_source tracker_convention, bukan rentang AAP/Permenkes). Band KPSP terakhir (60 bulan) berakhir pada 66 bulan, usia skrining Permenkes berikutnya; bf_5y berakhir pada kunjungan usia 6 tahun (72 bulan), kunjungan AAP berikutnya.")
+			"Baris tanpa rentang dari sumber memakai tracker_convention: dijadwalkan pada usia nominal (age_min_hours bila diisi), terbuka sampai jadwal berikutnya dari sumber dan jenis yang sama, atau sampai close_at_months bila diisi.")
 	}
 	out.Notes = append(out.Notes,
 		"done comes only from a recorded checkup event. Immunisation and measurement events inside a window are listed as evidence and never complete a checkup.",
-		"Hour-based source windows apply only to buku_kia_2024 rows; bf_3_5d stays tracker_convention, due 72 h after birth and open until the next scheduled item.",
+		"Rows whose window_mode is 'hours' get an inclusive hour-based source window from the birth instant (window_start_at/window_end_at); rows whose window_mode is 'months' get a half-open month source window; rows with no source window stay tracker_convention.",
 		"A closed window with no record is not_recorded: '"+NotRecordedTextID+"'. It does not mean the visit did not happen.")
 	out.NotesID = append(out.NotesID,
 		"Status selesai hanya berasal dari catatan kontrol. Imunisasi dan pengukuran di dalam rentang waktu hanya menjadi bukti dan tidak menyelesaikan kontrol.",
-		"Rentang jam sumber hanya berlaku untuk baris Buku KIA (buku_kia_2024); bf_3_5d memakai konvensi pelacak, jatuh tempo 72 jam setelah lahir dan terbuka sampai jadwal berikutnya.",
+		"Baris dengan window_mode 'hours' memakai rentang jam sumber inklusif sejak saat lahir (window_start_at/window_end_at); baris dengan window_mode 'months' memakai rentang bulan sumber setengah terbuka; baris tanpa rentang sumber tetap memakai tracker_convention.",
 		"Masa kontrol yang sudah tertutup tanpa catatan berstatus not_recorded: '"+NotRecordedTextID+"'. Ini tidak berarti kontrol tersebut tidak dilakukan.")
 	return out
 }
 
 func baseDue(r Ref, birth, birthDate time.Time, loc *time.Location) time.Time {
-	switch {
-	case r.AgeMinHours != nil && r.SourceSet == "buku_kia_2024":
-		return birth.Add(time.Duration(*r.AgeMinHours) * time.Hour)
-	case r.AgeMonths != nil && *r.AgeMonths == 0 && r.AgeMinHours != nil:
-		// Tracker rows such as bf_3_5d use the birth instant plus age_min_hours
-		// (72 h) so they are not prematurely due at birth.
-		return birth.Add(time.Duration(*r.AgeMinHours) * time.Hour)
-	case r.AgeMinMonths != nil:
-		return age.AddMonths(birthDate, *r.AgeMinMonths)
-	case r.AgeMonths != nil:
-		return age.AddMonths(birthDate, *r.AgeMonths)
-	default:
-		return birthDate
+	switch r.WindowMode {
+	case WindowModeHours:
+		if r.AgeMinHours != nil {
+			return birth.Add(time.Duration(*r.AgeMinHours) * time.Hour)
+		}
+	case WindowModeMonths:
+		if r.AgeMinMonths != nil {
+			return age.AddMonths(birthDate, *r.AgeMinMonths)
+		}
 	}
+	// Tracker convention (default/empty) and fallback for a source-window row
+	// with missing bounds: age_min_hours wins so tracker rows with hour bounds
+	// are not prematurely due at birth, then month bounds, then nominal age.
+	if r.AgeMinHours != nil {
+		return birth.Add(time.Duration(*r.AgeMinHours) * time.Hour)
+	}
+	if r.AgeMinMonths != nil {
+		return age.AddMonths(birthDate, *r.AgeMinMonths)
+	}
+	if r.AgeMonths != nil {
+		return age.AddMonths(birthDate, *r.AgeMonths)
+	}
+	return birthDate
 }
 
 func deriveWindow(r Ref, refs []Ref, dueByCode map[string]time.Time, birth, birthDate time.Time, loc *time.Location) window {
-	// Hour-based source window (inclusive endpoints). Only buku_kia_2024 rows
-	// carry source hour windows; Bright Futures visits use the D10 convention.
-	if r.AgeMinHours != nil && r.AgeMaxHours != nil && r.SourceSet == "buku_kia_2024" {
-		start := birth.Add(time.Duration(*r.AgeMinHours) * time.Hour)
-		end := birth.Add(time.Duration(*r.AgeMaxHours) * time.Hour)
-		return window{start: start, end: end, due: start, source: WindowSourceSource, hourBased: true}
+	switch r.WindowMode {
+	case WindowModeHours:
+		// Inclusive hour-based source window.
+		if r.AgeMinHours != nil && r.AgeMaxHours != nil {
+			start := birth.Add(time.Duration(*r.AgeMinHours) * time.Hour)
+			end := birth.Add(time.Duration(*r.AgeMaxHours) * time.Hour)
+			return window{start: start, end: end, due: start, source: WindowSourceSource, hourBased: true}
+		}
+	case WindowModeMonths:
+		// Half-open month-based source window [min, max).
+		if r.AgeMinMonths != nil && r.AgeMaxMonths != nil {
+			start := age.AddMonths(birthDate, *r.AgeMinMonths)
+			end := age.AddMonths(birthDate, *r.AgeMaxMonths)
+			return window{start: start, end: end, due: start, source: WindowSourceSource}
+		}
 	}
-	// Month-based source window (half-open [min, max)).
-	if r.AgeMinMonths != nil && r.AgeMaxMonths != nil {
-		start := age.AddMonths(birthDate, *r.AgeMinMonths)
-		end := age.AddMonths(birthDate, *r.AgeMaxMonths)
-		return window{start: start, end: end, due: start, source: WindowSourceSource}
-	}
-	// Derived tracker convention: due at nominal age, open until the next
-	// scheduled item of the same source set and kind.
+	// Tracker convention: due at nominal age, open until the next scheduled
+	// item of the same source set and kind, or close_at_months when set.
 	due := baseDue(r, birth, birthDate, loc)
 	var end time.Time
 	for _, other := range refs {
@@ -382,14 +401,8 @@ func deriveWindow(r Ref, refs []Ref, dueByCode map[string]time.Time, birth, birt
 			end = od
 		}
 	}
-	// Close the final derived row of a schedule at the next documented age.
-	if end.IsZero() {
-		switch r.Code {
-		case "kemenkes_kpsp_60m":
-			end = age.AddMonths(birthDate, 66)
-		case "bf_5y":
-			end = age.AddMonths(birthDate, 72)
-		}
+	if end.IsZero() && r.CloseAtMonths != nil {
+		end = age.AddMonths(birthDate, *r.CloseAtMonths)
 	}
 	return window{start: due, end: end, due: due, source: WindowSourceTracker, derived: true, derivedVisitor: r.Kind == "visit"}
 }

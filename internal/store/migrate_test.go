@@ -232,8 +232,8 @@ func TestMigratePopulatedV5AddsImmunization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 10 {
-		t.Fatalf("schema version = %d, want 10", ver)
+	if ver != 11 {
+		t.Fatalf("schema version = %d, want 11", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -334,8 +334,8 @@ func TestMigratePopulatedV6AddsPhase3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 10 {
-		t.Fatalf("schema version = %d, want 10", ver)
+	if ver != 11 {
+		t.Fatalf("schema version = %d, want 11", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -457,8 +457,8 @@ func TestMigratePopulatedV9AddsReferencePacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ver != 10 {
-		t.Fatalf("schema version = %d, want 10", ver)
+	if ver != 11 {
+		t.Fatalf("schema version = %d, want 11", ver)
 	}
 	for _, tc := range []struct {
 		query string
@@ -532,6 +532,88 @@ func TestMigratePopulatedV9AddsReferencePacks(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no premigrate- snapshot in %s", snapDir)
+	}
+}
+
+// buildV10 turns a populated v9 fixture into a populated v10 database by
+// applying migration 0010 the way the runner does (foreign keys off, then
+// recorded in schema_migrations), so 0011 can be tested on the real pre-window
+// shape.
+func buildV10(t *testing.T, path string) {
+	t.Helper()
+	buildV9(t, path)
+	raw, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	b, err := os.ReadFile(filepath.Join("migrations", "0010_reference_packs.sql"))
+	if err != nil {
+		t.Fatalf("read 0010: %v", err)
+	}
+	if _, err := raw.Exec(string(b)); err != nil {
+		t.Fatalf("apply 0010: %v", err)
+	}
+	if _, err := raw.Exec(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (10, '0010_reference_packs.sql', '2026-11-22T00:00:00.000Z')`); err != nil {
+		t.Fatalf("record schema_migrations 10: %v", err)
+	}
+}
+
+// TestMigratePopulatedV10AddsCheckupWindowMode is the migration test for 0011:
+// on a populated v10 database the window_mode/close_at_months columns are added
+// and backfilled to reproduce the previous hard-coded behaviour exactly, the
+// row count is unchanged and the consistency checks hold.
+func TestMigratePopulatedV10AddsCheckupWindowMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "v10.db")
+	buildV10(t, path)
+
+	st, err := store.Open(context.Background(), path, store.Options{
+		Location:                    jakarta,
+		Now:                         func() time.Time { return fixedNow },
+		PreMigrateSnapshotDir:       filepath.Join(dir, "backups"),
+		PreMigrateSnapshotRetention: 7,
+	})
+	if err != nil {
+		t.Fatalf("migrate populated v10: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	db := st.DB()
+	ver, err := st.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ver != 11 {
+		t.Fatalf("schema version = %d, want 11", ver)
+	}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{`SELECT COUNT(*) FROM events`, 2},
+		{`SELECT COUNT(*) FROM ref_checkup`, 96},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE window_mode = 'hours'`, 4},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE window_mode = 'hours' AND code IN ('kemenkes_kn1','kemenkes_kn2','kemenkes_kn3','kemenkes_shk')`, 4},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE window_mode = 'months'`, 63},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE window_mode = 'tracker'`, 29},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE code = 'kemenkes_kpsp_60m' AND close_at_months = 66`, 1},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE code = 'bf_5y' AND close_at_months = 72`, 1},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE close_at_months IS NOT NULL`, 2},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE code = 'bf_3_5d' AND window_mode = 'tracker' AND age_min_hours = 72 AND age_max_hours = 120`, 1},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE window_mode = 'hours' AND (age_min_hours IS NULL OR age_max_hours IS NULL)`, 0},
+		{`SELECT COUNT(*) FROM ref_checkup WHERE window_mode = 'months' AND (age_min_months IS NULL OR age_max_months IS NULL)`, 0},
+	} {
+		if got := countRows(t, db, tc.query); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.query, got, tc.want)
+		}
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign_key_check reported %d problem(s) after migration", n)
+	}
+	if _, err := db.Exec(`UPDATE ref_checkup SET window_mode = 'bogus' WHERE code = 'bf_1m'`); err == nil {
+		t.Error("DB accepted an invalid window_mode value; CHECK constraint missing")
 	}
 }
 

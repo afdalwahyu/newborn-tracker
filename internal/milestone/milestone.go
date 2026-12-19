@@ -5,9 +5,9 @@
 // Wording rules: the only statuses are observed | not_observed | upcoming.
 // "not_observed" is never renamed to delayed or any diagnostic word, no
 // percentage score is computed, and a missed item stays in the list for later
-// bands rather than being dropped. CDC items are a surveillance checklist and
-// KPSP items are screening prompts stored as observed-or-not; neither produces
-// a diagnosis here.
+// bands rather than being dropped. Reference items are a surveillance checklist
+// and screening prompts stored as observed-or-not; neither produces a diagnosis
+// here.
 //
 // Age bands use the chronological local date (birth date + calendar months).
 // Corrected age is reported as a labelled secondary field when GA < 37w0d and
@@ -51,12 +51,12 @@ const correctedAgeNoteID = "Usia koreksi ditampilkan sebagai field sekunder untu
 	"(GA < 37w0d) sampai 24 bulan kronologis; band status memakai usia kronologis."
 
 const (
-	milestoneNotesEN = "Milestones are a surveillance checklist and KPSP items are screening prompts; " +
+	milestoneNotesEN = "Milestone items are a surveillance checklist and screening prompts; " +
 		"this is not a diagnosis and no score is computed."
 	notObservedNoteEN = "An item that is not recorded is shown as '" + NotObservedTextEN +
 		"', not as a delayed development label."
 
-	milestoneNotesID = "Milestone adalah daftar pemantauan dan KPSP adalah petunjuk skrining; " +
+	milestoneNotesID = "Item milestone adalah daftar pemantauan dan petunjuk skrining; " +
 		"ini bukan diagnosis dan tidak ada skor yang dihitung."
 	notObservedNoteID = "Item yang ditandai belum terlihat adalah pengingat untuk disampaikan " +
 		"saat kontrol berikutnya, bukan label keterlambatan."

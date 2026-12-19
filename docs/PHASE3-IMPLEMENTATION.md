@@ -18,6 +18,8 @@ superseded by `0010_reference_packs.sql`. All four status surfaces now accept
 the merged phase-3 output. The phase-3 narrative is kept as written for history;
 see `docs/REFERENCES.md` § Reference packs for the current contract.
 
+Note (schema 11, data-driven checkup windows): `0011_checkup_window_mode.sql` adds `ref_checkup.window_mode` and `ref_checkup.close_at_months`; hour/month/tracker windows and closing ages are data, not source-set or code checks. The vendor-specific descriptions below are kept as written for history; see `docs/REFERENCES.md` for the current contract.
+
 ## Seed and row counts
 
 | Table | Rows |

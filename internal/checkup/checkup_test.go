@@ -21,18 +21,21 @@ func mustLoad(name string) *time.Location {
 func ptrInt(v int) *int { return &v }
 
 func hourRef(code string, min, max int) checkup.Ref {
-	return checkup.Ref{Code: code, SourceSet: "buku_kia_2024", Kind: "visit", Title: code,
+	return checkup.Ref{Code: code, SourceSet: "buku_kia_2024", WindowMode: checkup.WindowModeHours,
+		Kind: "visit", Title: code,
 		AgeMonths: ptrInt(0), AgeMinHours: ptrInt(min), AgeMaxHours: ptrInt(max),
 		SourceRef: "ref", Source: checkup.SourceInfo{ID: "S", Title: "Source"}}
 }
 
 func monthRef(code, kind string, min, max *int) checkup.Ref {
-	return checkup.Ref{Code: code, SourceSet: "buku_kia_2024", Kind: kind, Title: code,
+	return checkup.Ref{Code: code, SourceSet: "buku_kia_2024", WindowMode: checkup.WindowModeMonths,
+		Kind: kind, Title: code,
 		AgeMinMonths: min, AgeMaxMonths: max, SourceRef: "ref", Source: checkup.SourceInfo{ID: "S", Title: "Source"}}
 }
 
 func bfRef(code string, age int) checkup.Ref {
-	return checkup.Ref{Code: code, SourceSet: "bright_futures_2025", Kind: "visit", Title: code,
+	return checkup.Ref{Code: code, SourceSet: "bright_futures_2025", WindowMode: checkup.WindowModeTracker,
+		Kind: "visit", Title: code,
 		AgeMonths: ptrInt(age), SourceRef: "ref", Source: checkup.SourceInfo{ID: "S_BF", Title: "BF"}}
 }
 
@@ -55,7 +58,8 @@ func TestHourWindowBoundaries(t *testing.T) {
 		hourRef("kemenkes_kn1", 6, 48),
 		hourRef("kemenkes_kn2", 72, 168),
 		hourRef("kemenkes_kn3", 192, 672),
-		{Code: "kemenkes_shk", SourceSet: "buku_kia_2024", Kind: "screening", Title: "shk",
+		{Code: "kemenkes_shk", SourceSet: "buku_kia_2024", WindowMode: checkup.WindowModeHours,
+			Kind: "screening", Title: "shk",
 			AgeMonths: ptrInt(0), AgeMinHours: ptrInt(48), AgeMaxHours: ptrInt(72), SourceRef: "ref"},
 	}
 	at := func(hours, mins int) time.Time {
@@ -230,13 +234,15 @@ func TestBrightFuturesDueUntilNext(t *testing.T) {
 func TestKPSPDerivedWindowClosesAtNextBand(t *testing.T) {
 	birth := time.Date(2026, 1, 15, 10, 0, 0, 0, jakarta)
 	kpspRef := func(code string, age int) checkup.Ref {
-		return checkup.Ref{Code: code, SourceSet: "buku_kia_2024", Kind: "screening", Title: code,
+		return checkup.Ref{Code: code, SourceSet: "buku_kia_2024", WindowMode: checkup.WindowModeTracker,
+			Kind: "screening", Title: code,
 			AgeMonths: ptrInt(age), SourceRef: "ref", Source: checkup.SourceInfo{ID: "S_KPSP", Title: "KPSP"}}
 	}
 	refs := []checkup.Ref{
 		kpspRef("kemenkes_kpsp_54m", 54),
 		kpspRef("kemenkes_kpsp_60m", 60),
 	}
+	refs[1].CloseAtMonths = ptrInt(66)
 	eval := func(y int, m time.Month, d int) checkup.Result {
 		return checkup.Compute(checkup.Input{
 			BirthAt: birth, Location: jakarta,
@@ -447,9 +453,75 @@ func TestBilingualStatusTextAndNotes(t *testing.T) {
 		}
 	}
 	for _, n := range res.NotesID {
-		if strings.Contains(n, "tracker_convention") && strings.Contains(n, "Bright Futures") {
+		if strings.Contains(n, "tracker_convention") && strings.Contains(n, "close_at_months") {
 			return
 		}
 	}
 	t.Errorf("notes_id missing the tracker-convention note: %v", res.NotesID)
+}
+
+// Window rules come from the row's window_mode, not its source_set: a synthetic
+// new source_set declaring window_mode 'hours' gets a source_window hour
+// window with RFC3339 instants.
+func TestDataDrivenHourWindowForNewSourceSet(t *testing.T) {
+	birth := time.Date(2026, 11, 18, 21, 40, 0, 0, jakarta)
+	ref := checkup.Ref{
+		Code: "custom_hour_item", SourceSet: "custom_new_set",
+		WindowMode: checkup.WindowModeHours, Kind: "visit", Title: "Custom hour item",
+		AgeMinHours: ptrInt(24), AgeMaxHours: ptrInt(60),
+		SourceRef: "ref", Source: checkup.SourceInfo{ID: "S_CUSTOM", Title: "Custom"},
+	}
+	refs := []checkup.Ref{ref}
+	eval := func(at time.Time) checkup.Result {
+		return checkup.Compute(checkup.Input{BirthAt: birth, Location: jakarta, AsOf: at, Refs: refs})
+	}
+
+	if s := rowByCode(t, eval(birth.Add(23*time.Hour+59*time.Minute)), ref.Code).Status; s != checkup.StatusUpcoming {
+		t.Errorf("1 min before open = %s, want upcoming", s)
+	}
+	res := eval(birth.Add(24 * time.Hour))
+	row := rowByCode(t, res, ref.Code)
+	if row.Status != checkup.StatusWindowOpen || row.WindowSource != checkup.WindowSourceSource {
+		t.Errorf("at open = status %s source %s, want window_open/source_window", row.Status, row.WindowSource)
+	}
+	if row.WindowStartAt != "2026-11-19T21:40:00+07:00" || row.WindowEndAt != "2026-11-21T09:40:00+07:00" {
+		t.Errorf("hour instants = %q %q, want 2026-11-19T21:40:00+07:00 2026-11-21T09:40:00+07:00",
+			row.WindowStartAt, row.WindowEndAt)
+	}
+	if s := rowByCode(t, eval(birth.Add(60*time.Hour)), ref.Code).Status; s != checkup.StatusWindowOpen {
+		t.Errorf("last inclusive instant = %s, want window_open", s)
+	}
+	if s := rowByCode(t, eval(birth.Add(60*time.Hour+time.Minute)), ref.Code).Status; s != checkup.StatusNotRecorded {
+		t.Errorf("1 min after close = %s, want not_recorded", s)
+	}
+}
+
+// close_at_months closes the final tracker row of a schedule without a code
+// name check.
+func TestTrackerCloseAtMonthsField(t *testing.T) {
+	birth := time.Date(2026, 1, 15, 10, 0, 0, 0, jakarta)
+	ref := checkup.Ref{
+		Code: "custom_last_item", SourceSet: "custom_visit_set",
+		WindowMode: checkup.WindowModeTracker, Kind: "visit", Title: "Custom last visit",
+		AgeMonths: ptrInt(60), CloseAtMonths: ptrInt(72),
+		SourceRef: "ref", Source: checkup.SourceInfo{ID: "S_CUSTOM", Title: "Custom"},
+	}
+	refs := []checkup.Ref{ref}
+	eval := func(y int, m time.Month, d int) checkup.Result {
+		return checkup.Compute(checkup.Input{
+			BirthAt: birth, Location: jakarta,
+			AsOf: time.Date(y, m, d, 0, 0, 0, 0, jakarta), Refs: refs,
+		})
+	}
+	res := eval(2031, 1, 15)
+	row := rowByCode(t, res, ref.Code)
+	if row.Status != checkup.StatusDue || row.WindowSource != checkup.WindowSourceTracker {
+		t.Fatalf("custom last item at 60m = %+v, want due/tracker_convention", row)
+	}
+	if row.WindowEnd != "2032-01-15" {
+		t.Errorf("window_end = %q, want 2032-01-15 (72 months)", row.WindowEnd)
+	}
+	if s := rowByCode(t, eval(2032, 1, 15), ref.Code).Status; s != checkup.StatusNotRecorded {
+		t.Errorf("at close_at_months = %s, want not_recorded", s)
+	}
 }

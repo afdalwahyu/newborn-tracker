@@ -218,7 +218,7 @@ func (s *Store) GetCheckupStatus(ctx context.Context, asOf time.Time, sourceSet,
 }
 
 func (s *Store) loadRefCheckups(ctx context.Context, sourceSets []string) ([]checkup.Ref, error) {
-	q := `SELECT r.code, r.source_set, r.kind, r.title, r.title_en, r.age_months,
+	q := `SELECT r.code, r.source_set, r.window_mode, r.close_at_months, r.kind, r.title, r.title_en, r.age_months,
 			r.age_min_months, r.age_max_months, r.age_min_hours, r.age_max_hours,
 			r.what_en, r.what_id, r.why_en, r.why_id, r.optional, r.sex_scope,
 			r.season_months, r.source_ref, r.notes, s.id, s.title, COALESCE(s.url, '')
@@ -239,16 +239,17 @@ func (s *Store) loadRefCheckups(ctx context.Context, sourceSets []string) ([]che
 		var (
 			c                                                              checkup.Ref
 			titleEn, whatEn, whatID, whyEn, whyID, sexScope, season, notes sql.NullString
-			ageMonths, ageMinM, ageMaxM, ageMinH, ageMaxH                  sql.NullInt64
+			ageMonths, ageMinM, ageMaxM, ageMinH, ageMaxH, closeAtMonths   sql.NullInt64
 			optional                                                       int
 		)
-		if err := rows.Scan(&c.Code, &c.SourceSet, &c.Kind, &c.Title, &titleEn, &ageMonths,
+		if err := rows.Scan(&c.Code, &c.SourceSet, &c.WindowMode, &closeAtMonths, &c.Kind, &c.Title, &titleEn, &ageMonths,
 			&ageMinM, &ageMaxM, &ageMinH, &ageMaxH, &whatEn, &whatID, &whyEn, &whyID,
 			&optional, &sexScope, &season, &c.SourceRef, &notes,
 			&c.Source.ID, &c.Source.Title, &c.Source.URL); err != nil {
 			return nil, fmt.Errorf("scan ref_checkup: %w", err)
 		}
 		c.TitleEn = strPtr(titleEn)
+		c.CloseAtMonths = intPtr(closeAtMonths)
 		c.AgeMonths = intPtr(ageMonths)
 		c.AgeMinMonths = intPtr(ageMinM)
 		c.AgeMaxMonths = intPtr(ageMaxM)

@@ -53,7 +53,8 @@ checkups, guidance from every seeded source). Every status tool also takes
 * **Checkups** — the default pack returns Buku KIA 2024 only; `source` accepts
   any seeded `source_set` (`buku_kia_2024`, `bright_futures_2025`) or `all`, and
   `pack=all` merges Buku KIA + Bright Futures. `include_weigh` adds the 60
-  weighing rows.
+  weighing rows. Each row's `window_mode` (`hours`, `months` or `tracker`)
+  chooses its window rule; new rows must set it explicitly.
 * **Guidance** — the default pack's guidance member is `*`, so all 12 cards from
   WHO/UNICEF, AAP and IDAI are eligible by age; `source=<ref_source_id>` (or
   `all`) narrows, and a pack can name specific sources.
@@ -62,7 +63,7 @@ checkups, guidance from every seeded source). Every status tool also takes
 
 To use another country's schedule, add `ref_source` rows, reference rows and a
 `ref_pack` (with its `ref_pack_member` rows) in a new migration (e.g.
-`0011_…sql`; applied migrations are immutable), then set `NEWBORN_PACK` or pass
+`0012_…sql`; applied migrations are immutable), then set `NEWBORN_PACK` or pass
 `pack=<id>` per call. The seeded rows stay in the database and `pack=all` still
 returns them; existing tests pin the seeded counts and schema version. Steps,
 the pack tables and a worked example:
@@ -167,18 +168,25 @@ for reads as well as writes.
 | `get_checkup_status` | Checkup windows, status, source line, next item, evidence |
 | `get_guidance` | Age-matched parent guidance cards with source lines |
 
-Milestones/checkups/guidance (schema 10, reference packs): the reference seed is CDC 2022
+Milestones/checkups/guidance (schema 11, reference packs + data-driven checkup windows): the reference seed is CDC 2022
 (159 items), KPSP Permenkes 66/2014 (138 items; the 42- and 48-month forms print
 9 each), Bright Futures 2025 + Buku KIA 2024 (96 checkup rows) and 12 guidance
 cards in 5 topics. Status keys and labels are descriptive: `not_observed` is
 "belum terlihat — sampaikan saat kontrol berikutnya", a closed window with no
 record is `not_recorded` ("tidak ada catatan"), and `done` comes only from a
 recorded checkup event — immunisation/measurement events inside a window are
-`evidence` and never complete it. Bright Futures visits (and derived KPSP
-screening rows) are due at the nominal age and open until the next scheduled
-item, labelled `window_source: "tracker_convention"`; `bf_3_5d` is due at
-birth+72h (its seeded hours are 72/120) and stays `tracker_convention`. Only
-hour-based `buku_kia_2024` rows carry `window_start_at`/`window_end_at` (RFC3339
+`evidence` and never complete it. Each checkup row's `window_mode` chooses its
+window: `'hours'` rows get an inclusive hour-based source window from the birth
+instant (the seeded Buku KIA rows declare `'hours'`), `'months'` rows a
+half-open month source window, and `'tracker'` rows use
+`window_source: "tracker_convention"` — due at the nominal age (or
+`age_min_hours` when set) and open until the next scheduled item of the same
+source set and kind or `close_at_months` when set. Bright Futures rows and
+derived KPSP screening rows are seeded as `'tracker'`; `bf_3_5d` is due at
+birth+72h via `age_min_hours` (hours 72/120) and stays `tracker_convention`;
+the last KPSP band has `close_at_months = 66` and `bf_5y` has
+`close_at_months = 72`. Only `'hours'` rows carry
+`window_start_at`/`window_end_at` (RFC3339
 timestamps alongside the date-only bounds). Status wording avoids diagnostic
 claims in the tracker's own labels and notes, while official source terms (KPSP
 "Penyimpangan", the Permenkes title) are kept verbatim from the cited documents.

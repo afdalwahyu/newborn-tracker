@@ -78,7 +78,7 @@ and `--source` (`--schedule` for immunisation).
 
 Example: a household outside Indonesia that wants CDC 2022 milestones, Bright
 Futures 2025 checkups, AAP sleep guidance and the IDAI comparison immunisation
-schedule. Add a migration (for example `0011_us_pack.sql`; applied migrations are
+schedule. Add a migration (for example `0012_us_pack.sql`; applied migrations are
 immutable), then set `NEWBORN_PACK=us_demo` or pass `pack=us_demo` per call:
 
 ```sql
@@ -98,13 +98,14 @@ rows first if that is what you follow. `guidance` accepts one or more
 `ref_source` ids, or `*` for every source. The pack does not delete Indonesian
 rows: `pack=all` still returns every seeded source. To make a pack the default
 without an environment variable, set `is_default = 1` on it and `0` on the old
-one. Verified 2026-12-19 against schema 10 (`go test ./...` in
+one. Verified 2026-12-19 against schema 11 (`go test ./...` in
 `golang:1.27-alpine` with zoneinfo mounted).
 
 ## Updating reference data
 
 Applied migrations are immutable. To correct or extend reference data, add a
-new migration (e.g. `0011_…sql`; `0010` is the reference-pack migration), cite
+new migration (e.g. `0012_…sql`; `0010` is the reference-pack migration and
+`0011` added the checkup window-mode columns), cite
 the source URL and retrieval date in the row's `source_ref`, update the matching
 report in `research/` if the finding changed, and run the full test suite (it
 checks source traceability and the reference row counts).
@@ -115,10 +116,10 @@ The seeded schedules are Indonesia-first and the active default pack is
 `indonesia_default`. A non-Indonesian household adds its own reference rows and
 a pack; the seed stays in the database and `pack=all` still returns it.
 
-1. **Add a migration.** Create `internal/store/migrations/0011_<name>.sql` (the
+1. **Add a migration.** Create `internal/store/migrations/0012_<name>.sql` (the
    next free number). Migration files are embedded (`//go:embed migrations/*.sql`)
    and applied in order, each in a transaction, recorded in `schema_migrations`.
-   Never edit `0001`–`0010` or any applied migration; put every change in the new
+   Never edit `0001`–`0011` or any applied migration; put every change in the new
    file.
 2. **Add sources first.** Insert `ref_source` rows (`id`, `title`, `publisher`,
    `issued`, `url`, `license`, `retrieved_at`, `sha256`, `notes`). Every
@@ -141,11 +142,19 @@ a pack; the seed stays in the database and `pack=all` still returns it.
    a new pack — to make it the default.
 5. **Checkups.** Add rows to `ref_checkup`. `get_checkup_status` filters by
    `source` (any seeded `source_set` or `all`) and by pack; add the new
-   `source_set` to a pack's `checkup` member to select it by default. Rows with
-   both `age_min_months` and `age_max_months` get a source window for any
-   `source_set`; hour windows (`age_min_hours`/`age_max_hours`) are honoured only
-   when `source_set = 'buku_kia_2024'`, otherwise the row falls back to the
-   `tracker_convention` window. Required columns include `code`, `source_set`,
+   `source_set` to a pack's `checkup` member to select it by default. Each row
+   must set `window_mode`: `'hours'` uses `age_min_hours`/`age_max_hours` as an
+   inclusive hour window from the birth instant (and emits
+   `window_start_at`/`window_end_at`), `'months'` uses
+   `age_min_months`/`age_max_months` as a half-open month window, and `'tracker'`
+   (the column default) has no source window: due at the nominal age
+   (`age_min_hours` when set, else `age_min_months`, else `age_months`, else
+   birth) and open until the next scheduled item of the same `source_set` and
+   `kind` or `close_at_months` when set, labelled `tracker_convention`. The
+   seeded Buku KIA hour-window rows declare `window_mode = 'hours'`; Bright
+   Futures rows declare `'tracker'` (`bf_3_5d` is due at birth + 72 h via
+   `age_min_hours`; `bf_5y` sets `close_at_months = 72`; the last KPSP band sets
+   `close_at_months = 66`). Required columns include `code`, `source_set`,
    `kind`, `title`, `source_ref` and `ref_source_id`; `what_id` and `why_id`
    hold Indonesian text and `what_en`/`why_en`/`title_en` the English siblings.
 6. **Guidance.** Add rows to `ref_guidance`. `get_guidance` filters by `source`
@@ -164,7 +173,7 @@ a pack; the seed stays in the database and `pack=all` still returns it.
    cards have no such reference.
 9. **Tests.** Run `go test ./...` (or `make test`; CI runs `gofmt -l .`,
    `go vet ./...` and `go test ./...` on Go 1.27 with zoneinfo for
-   `Asia/Jakarta`). Existing tests pin schema version 10, `ref_pack` = 1,
+   `Asia/Jakarta`). Existing tests pin schema version 11, `ref_pack` = 1,
    `ref_pack_member` = 4, the seeded row counts (159/138/96/12), `ref_source` = 16,
    the `sha256` convention (`sha256` is NULL on every source except
    `S_CDC`/`S_KPSP`) and the schedule/dose/catch-up counts; update those
