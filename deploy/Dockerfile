@@ -19,7 +19,7 @@ RUN CGO_ENABLED=0 GOMAXPROCS=2 go build \
       -ldflags "-s -w -X main.Version=$(cat VERSION)" \
       -o /out/newborn ./cmd/newborn
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk add --no-cache tzdata ca-certificates \
  && mkdir -p /data /backup \
